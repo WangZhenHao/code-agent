@@ -85,12 +85,13 @@ def _part_for_storage(msg) -> dict:
     return part
 
 
-def _sum_usage(messages) -> dict:
-    """汇总本轮所有模型调用的 token 用量。
+def _sum_usage(messages) -> dict[str, int] | None:
+    """汇总本轮所有模型调用的 token 用量，字段定义见 `TokenUsage`（api/chat/schemas.py）。
 
     口径是「每次模型调用的 input + output 之和」：每轮都会把上下文重新发一遍，
     所以各次调用相加才是实际消耗（也是计费口径）。`cache_read` 是 input 的子集，
-    单独记一份但不重复计入 total。没有可统计的 usage 时返回 `{}`，不写一堆 0。
+    单独记一份但不重复计入 total。没有可统计的 usage 时返回 None，与
+    `messages.token` 的可空列一致——写 `{}` 会让读方多一种「空但非空」的分支要处理。
     """
     input_tokens = 0
     output_tokens = 0
@@ -107,7 +108,7 @@ def _sum_usage(messages) -> dict:
         cache_read_tokens += int(details.get("cache_read") or 0)
 
     if not llm_calls:
-        return {}
+        return None
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,

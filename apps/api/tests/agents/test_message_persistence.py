@@ -105,9 +105,9 @@ class SumUsageTest(unittest.TestCase):
             },
         )
 
-    def test_empty_when_no_usage(self) -> None:
-        self.assertEqual(_sum_usage([]), {})
-        self.assertEqual(_sum_usage([HumanMessage(content="hi")]), {})
+    def test_none_when_no_usage(self) -> None:
+        self.assertIsNone(_sum_usage([]))
+        self.assertIsNone(_sum_usage([HumanMessage(content="hi")]))
 
 
 if __name__ == "__main__":

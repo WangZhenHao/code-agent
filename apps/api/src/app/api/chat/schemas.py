@@ -45,6 +45,26 @@ class ChatCreateResponse(BaseModel):
 type MessageDict = dict[str, Any]
 
 
+class TokenUsage(BaseModel):
+    """一轮对话的 token 用量汇总，对应 `messages.token`（JSONB）。
+
+    口径见 `agents/message_persistence.py` 的 `_sum_usage`：本轮**每次模型调用**的
+    input + output 相加。每轮都会把完整上下文重新发一遍，所以不是「最后一条消息的
+    usage」，而是几次调用之和，也是计费口径。
+
+    `cache_read_tokens` 是 `input_tokens` 的子集（命中 prompt cache 的部分），
+    单独记一份便于算缓存命中率，但**不**再计入 `total_tokens`。
+    """
+
+    input_tokens: int = Field(description="所有模型调用的输入 token 之和")
+    output_tokens: int = Field(description="所有模型调用的输出 token 之和")
+    total_tokens: int = Field(description="input_tokens + output_tokens")
+    cache_read_tokens: int = Field(
+        description="命中缓存的输入 token（input_tokens 的子集），不计入 total"
+    )
+    llm_calls: int = Field(description="本轮调用模型的次数，用来解释 total 为什么偏大")
+
+
 class MessageItem(BaseModel):
     """一条消息。对应 Messages 表的字段，parts 原样透出。"""
 
@@ -61,6 +81,10 @@ class MessageItem(BaseModel):
         examples=[[{"type": "text", "text": "帮我写个快排"}]],
     )
     duration: int | None = Field(default=None, description="这一轮耗时，毫秒")
+    token: TokenUsage | None = Field(
+        default=None,
+        description="本轮 token 用量；中止在第一次模型调用之前时为 null",
+    )
     created_at: datetime
 
 
