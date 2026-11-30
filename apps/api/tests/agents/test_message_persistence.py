@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import unittest
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.agents.message_persistence import _part_for_storage
+from app.agents.message_persistence import _part_for_storage, _sum_usage
 
 _CODE = "export default function RootLayout() { return null }\n" * 10
 
@@ -66,6 +66,48 @@ class PartForStorageTest(unittest.TestCase):
         self.assertEqual(
             data, {"type": "tool", "id": "tool_1", "tool_call_id": "call_1"}
         )
+
+
+class SumUsageTest(unittest.TestCase):
+    def test_sums_ai_usage_and_ignores_other_roles(self) -> None:
+        round_messages = [
+            HumanMessage(content="hi"),
+            AIMessage(
+                content="",
+                usage_metadata={
+                    "input_tokens": 1000,
+                    "output_tokens": 100,
+                    "total_tokens": 1100,
+                    "input_token_details": {"cache_read": 800},
+                },
+            ),
+            ToolMessage(content="ok", tool_call_id="call_1"),
+            AIMessage(
+                content="done",
+                usage_metadata={
+                    "input_tokens": 2000,
+                    "output_tokens": 200,
+                    "total_tokens": 2200,
+                    "input_token_details": {"cache_read": 1500},
+                },
+            ),
+            AIMessage(content="no usage"),
+        ]
+
+        self.assertEqual(
+            _sum_usage(round_messages),
+            {
+                "input_tokens": 3000,
+                "output_tokens": 300,
+                "total_tokens": 3300,
+                "cache_read_tokens": 2300,
+                "llm_calls": 2,
+            },
+        )
+
+    def test_empty_when_no_usage(self) -> None:
+        self.assertEqual(_sum_usage([]), {})
+        self.assertEqual(_sum_usage([HumanMessage(content="hi")]), {})
 
 
 if __name__ == "__main__":

@@ -21,7 +21,16 @@ session_id，Session 概念上有 messages 列表），跨文件就得靠字符�
 from datetime import datetime
 from enum import IntEnum, StrEnum
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, func, text
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -190,6 +199,8 @@ class Messages(Base):
     # 这一轮耗时，毫秒
     duration: Mapped[int | None] = mapped_column(Integer, default=None)
     git_commit_sha: Mapped[str | None] = mapped_column(String(64), default=None)
+
+    token: Mapped[dict | list | None] = mapped_column(JSONB, default=None)
 
     # 不继承 TimestampMixin：Prisma 里 Messages 只有 createdAt。
     # 但 onupdate 那半没有意义不代表 created_at 可以不要——没有它消息列表

@@ -3,10 +3,19 @@
 集中在这里创建，便于统一控制超时、重试和用量统计。
 """
 
+from collections.abc import AsyncIterator, Iterator
 from functools import lru_cache
+from typing import Any, cast
 
 from langchain_anthropic import ChatAnthropic
+from langchain_core.callbacks import (
+    AsyncCallbackManagerForLLMRun,
+    CallbackManagerForLLMRun,
+)
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessageChunk, BaseMessage
+from langchain_core.messages.ai import UsageMetadata
+from langchain_core.outputs import ChatGenerationChunk
 from langchain_deepseek import ChatDeepSeek
 from langchain_moonshot import ChatMoonshot
 from langchain_openai import ChatOpenAI
@@ -49,6 +58,125 @@ def _provider_for(name: str) -> str:
     return "openai"
 
 
+def _max_usage(
+    left: UsageMetadata | None, right: UsageMetadata | None
+) -> UsageMetadata | None:
+    """递归取两个 UsageMetadata 的逐字段最大值（含嵌套 details）。"""
+    if left is None or right is None:
+        return left or right
+    left_dict = cast("dict[str, Any]", left)
+    right_dict = cast("dict[str, Any]", right)
+    merged: dict[str, Any] = {}
+    for key in set(left_dict) | set(right_dict):
+        a = left_dict.get(key)
+        b = right_dict.get(key)
+        if isinstance(a, dict) or isinstance(b, dict):
+            merged[key] = _max_usage(a or None, b or None)
+        else:
+            merged[key] = max(a or 0, b or 0)
+    return cast(UsageMetadata, merged)
+
+
+def _take_usage(
+    chunk: ChatGenerationChunk, latest: UsageMetadata | None
+) -> UsageMetadata | None:
+    """把 chunk 上的 usage 摘下来并入 latest，避免聚合时被相加。"""
+    message = chunk.message
+    if not isinstance(message, AIMessageChunk) or not message.usage_metadata:
+        return latest
+    latest = _max_usage(latest, message.usage_metadata)
+    message.usage_metadata = None
+    return latest
+
+
+def _dedupe_usage(
+    chunks: Iterator[ChatGenerationChunk],
+) -> Iterator[ChatGenerationChunk]:
+    """把流式分块的 usage 收敛成一份，挂到最后一个 chunk 上。
+
+    缓冲一个 chunk 而不是额外补一个空 chunk：SSE 消费方（v3 协议事件）不需要
+    见到纯 usage 的额外事件，内容流也不会被多推一帧。
+    """
+    latest: UsageMetadata | None = None
+    pending: ChatGenerationChunk | None = None
+    for chunk in chunks:
+        latest = _take_usage(chunk, latest)
+        if pending is not None:
+            yield pending
+        pending = chunk
+    if pending is None:
+        return
+    if latest is not None and isinstance(pending.message, AIMessageChunk):
+        pending.message.usage_metadata = latest
+    yield pending
+
+
+async def _adedupe_usage(
+    chunks: AsyncIterator[ChatGenerationChunk],
+) -> AsyncIterator[ChatGenerationChunk]:
+    """`_dedupe_usage` 的异步版本。"""
+    latest: UsageMetadata | None = None
+    pending: ChatGenerationChunk | None = None
+    async for chunk in chunks:
+        latest = _take_usage(chunk, latest)
+        if pending is not None:
+            yield pending
+        pending = chunk
+    if pending is None:
+        return
+    if latest is not None and isinstance(pending.message, AIMessageChunk):
+        pending.message.usage_metadata = latest
+    yield pending
+
+
+class _StreamUsageDedupMixin(BaseChatModel):
+    """修正流式 usage 被逐 chunk 累加的问题。
+
+    网关（settings.api_url）在每个流式 chunk 上都回传**累计** usage，而 LangChain
+    聚合 chunk 时会对 usage_metadata 逐字段相加，于是单条消息被放大成 O(n²)
+    （真实几万 token 的一轮，存量数据里是几千万）。这里把分块的 usage 全部摘掉，
+    只保留逐层 max 的那一份挂到末尾——聚合后就是最终真实值。
+
+    对「每 chunk 重复上报相同值」「只在末尾报一次」的实现同样正确；将来网关修好也
+    不会回归。非流式 `_generate` 没有聚合过程，不受影响。
+    """
+
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        return _dedupe_usage(
+            super()._stream(messages, stop=stop, run_manager=run_manager, **kwargs)
+        )
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        async for chunk in _adedupe_usage(
+            super()._astream(messages, stop=stop, run_manager=run_manager, **kwargs)
+        ):
+            yield chunk
+
+
+class _UsageDedupChatDeepSeek(_StreamUsageDedupMixin, ChatDeepSeek):
+    pass
+
+
+class _UsageDedupChatOpenAI(_StreamUsageDedupMixin, ChatOpenAI):
+    pass
+
+
+class _UsageDedupChatMoonshot(_StreamUsageDedupMixin, ChatMoonshot):
+    pass
+
+
 @lru_cache(maxsize=8)
 def get_model(name: str = "claude-sonnet-5") -> BaseChatModel:
     """按名字取一个 chat model，结果缓存复用。
@@ -60,7 +188,7 @@ def get_model(name: str = "claude-sonnet-5") -> BaseChatModel:
     """
     provider = _provider_for(name)
     if provider == "moonshot":
-        return ChatMoonshot(
+        return _UsageDedupChatMoonshot(
             model_name=name,
             api_key=settings.api_key,
             base_url=settings.api_url,
@@ -74,7 +202,7 @@ def get_model(name: str = "claude-sonnet-5") -> BaseChatModel:
         # 非 OpenAI 原生参数必须走 extra_body，才会被原样塞进请求体、不经过
         # SDK 签名校验。直接用 ChatDeepSeek 构造而不走 init_chat_model，
         # 这条分支的参数形状才看得明白。
-        return ChatDeepSeek(
+        return _UsageDedupChatDeepSeek(
             model_name=name,
             api_key=settings.api_key,
             base_url=settings.api_url,
@@ -94,7 +222,7 @@ def get_model(name: str = "claude-sonnet-5") -> BaseChatModel:
         # 智谱 GLM（4.6 及以上）跟 deepseek 一样用 thinking 请求参数，形状也
         # 一样是 {"type": "disabled"}，走 extra_body 透传。注意 GLM-5.3 及以上
         # 的某些型号强制开思考，传 disabled 会报错，目前仓库没配到那些型号。
-        return ChatOpenAI(
+        return _UsageDedupChatOpenAI(
             model=name,
             api_key=settings.api_key,
             base_url=settings.api_url,
@@ -106,7 +234,7 @@ def get_model(name: str = "claude-sonnet-5") -> BaseChatModel:
         # 布尔值，字段名和形状跟 anthropic/deepseek/glm 都不一样，同样走
         # extra_body 透传。注意带 -thinking 后缀的纯推理型号这个参数不生效，
         # 目前仓库没配到那些型号。
-        return ChatOpenAI(
+        return _UsageDedupChatOpenAI(
             model=name,
             api_key=settings.api_key,
             base_url=settings.api_url,
@@ -116,7 +244,7 @@ def get_model(name: str = "claude-sonnet-5") -> BaseChatModel:
     # 兜底的纯 openai 协议（gpt-*/o1-*/o3-* 以及认不出的模型名）：gpt-* 本来就
     # 不会思考，o1-*/o3-* 这类推理模型没有能完全关掉 thinking 的开关（只能调
     # reasoning_effort），所以这里不传任何 thinking 相关参数。
-    return ChatOpenAI(
+    return _UsageDedupChatOpenAI(
         model=name,
         api_key=settings.api_key,
         base_url=settings.api_url,

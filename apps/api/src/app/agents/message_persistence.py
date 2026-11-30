@@ -12,8 +12,10 @@ import 直接失败（和 state.py、message_buffer.py 同一个成因）。
 """
 
 import logging
+import time
+from typing import Any, cast
 
-from langchain_core.messages import message_to_dict
+from langchain_core.messages import AIMessage, message_to_dict
 
 from app.db.models.session import Messages, MessageStatus, Role
 from app.db.session import SessionLocal
@@ -83,6 +85,38 @@ def _part_for_storage(msg) -> dict:
     return part
 
 
+def _sum_usage(messages) -> dict:
+    """汇总本轮所有模型调用的 token 用量。
+
+    口径是「每次模型调用的 input + output 之和」：每轮都会把上下文重新发一遍，
+    所以各次调用相加才是实际消耗（也是计费口径）。`cache_read` 是 input 的子集，
+    单独记一份但不重复计入 total。没有可统计的 usage 时返回 `{}`，不写一堆 0。
+    """
+    input_tokens = 0
+    output_tokens = 0
+    cache_read_tokens = 0
+    llm_calls = 0
+    for message in messages:
+        if not isinstance(message, AIMessage) or not message.usage_metadata:
+            continue
+        usage = cast("dict[str, Any]", message.usage_metadata)
+        llm_calls += 1
+        input_tokens += int(usage.get("input_tokens") or 0)
+        output_tokens += int(usage.get("output_tokens") or 0)
+        details = cast("dict[str, Any]", usage.get("input_token_details") or {})
+        cache_read_tokens += int(details.get("cache_read") or 0)
+
+    if not llm_calls:
+        return {}
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+        "cache_read_tokens": cache_read_tokens,
+        "llm_calls": llm_calls,
+    }
+
+
 async def persist_round(state, status: MessageStatus = MessageStatus.complete):
     """把本轮对话落进 messages 表。
 
@@ -114,7 +148,13 @@ async def persist_round(state, status: MessageStatus = MessageStatus.complete):
 
     try:
         async with SessionLocal() as session:
+            # 毫秒，与 Messages.duration 的单位一致。started_at 是 classify 必写的，
+            # 缺失即 bug，直接 KeyError 暴露。
+            duration = int(time.time() * 1000) - state["started_at"]
             parsts = [_part_for_storage(msg) for msg in round_messages]
+            # round_messages 只含本轮新增消息（排除历史、本轮用户输入和合成摘要），
+            # 对其中 AI 消息的 usage 求和即本轮真实消耗。
+            token = _sum_usage(round_messages)
             message = Messages(
                 session_id=session_id,
                 role=Role.assistant,
@@ -122,6 +162,8 @@ async def persist_round(state, status: MessageStatus = MessageStatus.complete):
                 model=state["model"],
                 parts=parsts,
                 mode=state["mode"],
+                duration=duration,
+                token=token,
             )
             session.add(message)
             await session.commit()

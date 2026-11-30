@@ -62,3 +62,8 @@ class State(TypedDict):
     session: Session
 
     input: list[ContentBlock]
+
+    # 本轮开始的时刻（epoch 毫秒），由 classify 在进图第一步写入。
+    # 语义是**起点**不是耗时：落库时 finish 用它和当前时刻做差，得到 messages.duration。
+    # 必填字段，读的一方直接用 state["started_at"]。
+    started_at: int

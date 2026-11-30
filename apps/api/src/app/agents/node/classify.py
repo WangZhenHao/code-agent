@@ -1,5 +1,7 @@
 """classify 节点：判断需求该走规划还是直接改代码。"""
 
+import time
+
 from app.agents.node.state import State
 
 
@@ -16,4 +18,6 @@ def classify(state: State) -> dict:
        而真正的错因在模型输出，排查会绕远路。
     3. 判别器用 temperature=0，让它别自由发挥。
     """
-    return {"mode": state.get("mode")}  # 占位实现，固定返回 plan
+
+    # 记本轮起点（epoch 毫秒），finish 落库时用它算耗时。
+    return {"mode": state.get("mode"), "started_at": int(time.time() * 1000)}
