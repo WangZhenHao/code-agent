@@ -14,6 +14,7 @@ import unittest
 from app.agents.threading.protocol import (
     fragment_tool_call_delta,
     is_message_snapshot,
+    is_root_lifecycle,
     redact_tool_args,
     redact_tool_event,
 )
@@ -384,6 +385,48 @@ class ToolArgsStreamRedactionTest(unittest.TestCase):
         )
         self.assertIn("OLD", assembled)
         self.assertIn("未在流式输出中传输", assembled)
+
+
+class RootLifecycleTest(unittest.TestCase):
+    """子图完成不能当成根的终态。
+
+    子图的 lifecycle completed 线上 `params.namespace` 也是 `[]`，区分它的是
+    `data.namespace`（如 `["codeAgent:<uuid>"]`）。误判的后果是 finish 还没跑、
+    custom:usage 还没发，流就被收尾，前端拿不到本轮用量。
+    """
+
+    def test_subgraph_completion_is_not_terminal(self) -> None:
+        event = {
+            "method": "lifecycle",
+            "params": {
+                "namespace": [],
+                "data": {"event": "completed", "namespace": ["codeAgent:abc"]},
+            },
+        }
+        self.assertFalse(is_root_lifecycle(event, "completed"))
+
+    def test_root_completion_is_terminal(self) -> None:
+        self.assertTrue(
+            is_root_lifecycle(
+                {
+                    "method": "lifecycle",
+                    "params": {"namespace": [], "data": {"event": "completed"}},
+                },
+                "completed",
+            )
+        )
+        self.assertTrue(
+            is_root_lifecycle(
+                {
+                    "method": "lifecycle",
+                    "params": {
+                        "namespace": [],
+                        "data": {"event": "completed", "namespace": []},
+                    },
+                },
+                "completed",
+            )
+        )
 
 
 if __name__ == "__main__":

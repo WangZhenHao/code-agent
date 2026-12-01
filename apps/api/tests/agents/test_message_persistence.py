@@ -13,7 +13,11 @@ import unittest
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.agents.message_persistence import _part_for_storage, _sum_usage
+from app.agents.message_persistence import (
+    _part_for_storage,
+    _round_parts,
+    _sum_usage,
+)
 
 _CODE = "export default function RootLayout() { return null }\n" * 10
 
@@ -66,6 +70,34 @@ class PartForStorageTest(unittest.TestCase):
         self.assertEqual(
             data, {"type": "tool", "id": "tool_1", "tool_call_id": "call_1"}
         )
+
+
+class RoundPartsTest(unittest.TestCase):
+    def test_usage_part_carries_token_and_duration(self) -> None:
+        parts, token = _round_parts(
+            [
+                AIMessage(
+                    content="done",
+                    usage_metadata={
+                        "input_tokens": 1000,
+                        "output_tokens": 100,
+                        "total_tokens": 1100,
+                        "input_token_details": {"cache_read": 800},
+                    },
+                )
+            ],
+            1234,
+        )
+        assert token is not None
+        # usage 作为最后一项落库，带上本轮 duration，前端只认这一项。
+        self.assertEqual(parts[-1]["type"], "usage")
+        self.assertEqual(parts[-1]["data"], {**token, "duration": 1234})
+        self.assertEqual(token["total_tokens"], 1100)
+
+    def test_no_usage_part_when_no_usage(self) -> None:
+        parts, token = _round_parts([HumanMessage(content="hi")], 500)
+        self.assertIsNone(token)
+        self.assertFalse(any(part.get("type") == "usage" for part in parts))
 
 
 class SumUsageTest(unittest.TestCase):

@@ -2,6 +2,7 @@
 
 import logging
 
+from langgraph.config import get_stream_writer
 from sqlalchemy import update
 
 from app.agents.message_persistence import persist_round
@@ -55,7 +56,19 @@ async def finish(state: State) -> dict:
     )
 
     # 先落库，避免后续副作用失败导致消息丢失。
-    await persist_round(state, status)
+    payload = await persist_round(state, status)
     await _interrupt_stale_tool_calls(state["session"]["id"])
+
+    # 把本轮 usage 事件原样推给前端（custom:usage 通道）。persist_round 永远返回
+    # 固定形状的 payload，空轮的 usage 为 null，所以无条件转发、覆盖前端上一轮的值。
+    #
+    # get_stream_writer 在脱离图运行时（例如单测直接调 finish）会抛 RuntimeError；
+    # 那种场景没有订阅者，跳过推送即可，不能让它把落库后的收尾搞挂。
+    try:
+        writer = get_stream_writer()
+    except RuntimeError:
+        writer = None
+    if writer is not None:
+        writer({"name": "usage", "payload": payload})
 
     return {}

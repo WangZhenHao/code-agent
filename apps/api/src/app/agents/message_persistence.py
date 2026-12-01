@@ -118,8 +118,30 @@ def _sum_usage(messages) -> dict[str, int] | None:
     }
 
 
-async def persist_round(state, status: MessageStatus = MessageStatus.complete):
-    """把本轮对话落进 messages 表。
+def _round_parts(
+    round_messages, duration: int
+) -> tuple[list[dict], dict[str, int] | None]:
+    """把本轮消息转成 parts，并把 usage 附在末尾（有的话）。返回 (parts, token)。
+
+    usage 同时作为 parts 的最后一项落库，且把本轮 duration 一并塞进去：前端只认
+    parts 里的这一项来展示用量与耗时，不读顶层 `messages.token` / `duration`
+    （顶层 token 列仍写入，兼容其它读方）。无用量时不加，避免多渲染一个空 part。
+    """
+    token = _sum_usage(round_messages)
+    parts = [_part_for_storage(msg) for msg in round_messages]
+    if token:
+        parts.append({"type": "usage", "data": {**token, "duration": duration}})
+    return parts, token
+
+
+async def persist_round(
+    state, status: MessageStatus = MessageStatus.complete
+) -> dict[str, Any]:
+    """把本轮对话落进 messages 表，返回给前端的 usage 事件 payload。
+
+    返回形状固定为 ``{"id": str | None, "duration": int | None, "usage": dict | None}``：
+    正常轮 id 是落库主键、duration 是本轮耗时；空轮（如 plan 分支没有
+    currentRoundMessages）不写库行，三个字段都是 None。
 
     status 由 finish 节点给：正常跑完是 complete，被 abort 中止的是 interrupted。
 
@@ -143,19 +165,19 @@ async def persist_round(state, status: MessageStatus = MessageStatus.complete):
     round_messages = state.get("currentRoundMessages") or []
 
     # 一条都没有就不写。空数组在 JSONB 里是合法值但没有意义，前端还要为一个空气泡
-    # 多渲染一条；而且中止在第一次模型调用之前正是这种情况。
+    # 多渲染一条；而且中止在第一次模型调用之前正是这种情况。仍然返回 payload 形状，
+    # 让 finish 无条件转发（usage 为 null 会覆盖前端上一轮的残留值）。
     if not round_messages:
-        return
+        return {"id": None, "duration": None, "usage": None}
 
     try:
         async with SessionLocal() as session:
             # 毫秒，与 Messages.duration 的单位一致。started_at 是 classify 必写的，
             # 缺失即 bug，直接 KeyError 暴露。
             duration = int(time.time() * 1000) - state["started_at"]
-            parsts = [_part_for_storage(msg) for msg in round_messages]
             # round_messages 只含本轮新增消息（排除历史、本轮用户输入和合成摘要），
-            # 对其中 AI 消息的 usage 求和即本轮真实消耗。
-            token = _sum_usage(round_messages)
+            # 对其中 AI 消息的 usage 求和即本轮真实消耗；usage + duration 附进 parts 末尾。
+            parsts, token = _round_parts(round_messages, duration)
             message = Messages(
                 session_id=session_id,
                 role=Role.assistant,
@@ -168,6 +190,8 @@ async def persist_round(state, status: MessageStatus = MessageStatus.complete):
             )
             session.add(message)
             await session.commit()
+            # commit 后主键才有值（default=new_id 在 flush 时执行）。
+            return {"id": message.id, "duration": duration, "usage": token}
     except Exception as exc:
         logger.exception("persist_round 失败 session_id=%s", session_id)
         raise exc

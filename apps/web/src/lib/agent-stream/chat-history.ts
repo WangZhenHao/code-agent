@@ -41,19 +41,41 @@ export function toHistoryMessages(item: {
   }
 
   const result: BaseMessage[] = []
+  // usage 只认 parts 里的 `{type:"usage", data}` 这一项：token 和 duration 都在
+  // 它的 data 里（见 message_persistence._round_parts），不读 MessageItem 顶层字段。
+  let usagePart: Record<string, unknown> | null = null
+  let lastAi: BaseMessage | null = null
   for (const part of parts) {
-    if (!isRecord(part) || !isRecord(part.data)) continue
+    if (!isRecord(part)) continue
+    if (part.type === "usage") {
+      if (isRecord(part.data)) usagePart = part.data
+      continue
+    }
+    if (!isRecord(part.data)) continue
     // 模型消息和工具结果都保留：工具结果不单独成气泡，而是在对应
-    // tool_call 下面展开显示（见 message.tsx 的 ToolCall）。
+    // tool_call 下面展开显示（见 ./system 的 ToolCall）。
     if (part.type !== "ai" && part.type !== "tool") continue
     try {
       // data 原样喂给构造函数：content / tool_calls / id 都在里面，
       // 由 langchain 自己的反序列化负责，不在这里手挑字段。
-      result.push(
-        mapStoredMessageToChatMessage(part as unknown as StoredMessage)
+      const message = mapStoredMessageToChatMessage(
+        part as unknown as StoredMessage
       )
+      result.push(message)
+      if (message.type === "ai") lastAi = message
     } catch {
       // 未知 type 或字段缺失时跳过这一条，不拖垮整轮历史。
+    }
+  }
+
+  // usage / duration 属于整轮，挂在展开结果里最后一条 AI 消息上，渲染时显示在回复底部。
+  if (lastAi && usagePart && typeof usagePart.total_tokens === "number") {
+    lastAi.additional_kwargs = {
+      ...lastAi.additional_kwargs,
+      token: usagePart,
+      ...(typeof usagePart.duration === "number"
+        ? { duration: usagePart.duration }
+        : {}),
     }
   }
   return result

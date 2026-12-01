@@ -11,9 +11,9 @@ import { User } from "./user"
  * 消息列表的统一渲染：历史的（REST）和实时的（SSE）都是 `BaseMessage[]`，
  * 所以这里不关心来源，只按类型分支。
  *
- * tool 结果不单独成气泡：它按 tool_call_id 挂在对应工具调用下面，
- * 点一下展开 / 收起（见 ./tool-call）。结果的获取在 ToolCall 内部按 id 查接口，
- * 这里只负责把 sessionId 传下去。
+ * token / duration 等元信息挂在消息的 `additional_kwargs` 上（历史由
+ * `toHistoryMessages` 挂，实时由 `useChatMessage` 挂），由 `System` 自己读取，
+ * 这里不做透传。
  */
 
 const renderMessage = (

@@ -18,6 +18,7 @@ import type { ServerToolCall } from './serverToolCall';
 import type { ServerToolCallChunk } from './serverToolCallChunk';
 import type { ServerToolResult } from './serverToolResult';
 import type { TextContentBlock } from './textContentBlock';
+import type { TokenUsage } from './tokenUsage';
 import type { ToolCall } from './toolCall';
 import type { ToolCallChunk } from './toolCallChunk';
 import type { VideoContentBlock } from './videoContentBlock';
@@ -37,5 +38,7 @@ export interface MessageItem {
   parts?: (TextContentBlock | InvalidToolCall | ReasoningContentBlock | RefusalContentBlock | NonStandardContentBlock | ImageContentBlock | VideoContentBlock | AudioContentBlock | PlainTextContentBlock | FileContentBlock | ToolCall | ToolCallChunk | ServerToolCall | ServerToolCallChunk | ServerToolResult)[] | MessageDict[] | null;
   /** 这一轮耗时，毫秒 */
   duration?: number | null;
+  /** 本轮 token 用量；中止在第一次模型调用之前时为 null */
+  token?: TokenUsage | null;
   created_at: string;
 }

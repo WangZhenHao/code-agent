@@ -6,17 +6,31 @@ import {
   type BaseMessage,
 } from "@langchain/core/messages"
 
+import type { TokenUsage } from "@/api/generated/model/tokenUsage"
+
 import { Reasoning } from "./reasoning"
+import { TokenFooter } from "./token-footer"
 import { ToolCall } from "./tool-call"
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null
+
+const pickToken = (value: unknown): TokenUsage | null =>
+  isRecord(value) && typeof value.total_tokens === "number"
+    ? (value as unknown as TokenUsage)
+    : null
+
 /**
- * 助手消息：思考过程在上，工具调用居中，正文 Markdown 在下。
+ * 助手消息：思考过程在上，工具调用居中，正文 Markdown 在下，底部是 token 用量。
  *
  * 工具结果不在这里配对了：输出改由 ToolCall 内部按 `tool_call_id` 查接口
  * （`GET /agents/{id}/tools/{tool_call_id}`），SSE 和历史里都不再带工具正文。
  *
  * 思考过程来自 `contentBlocks` 的 reasoning 块：`message.text` 只拼 text 块，
  * 直接用它会把 reasoning 丢掉。历史和 SSE 都是 `output_version: "v1"` 的形状。
+ *
+ * token / duration 挂在消息的 `additional_kwargs` 上：历史由 `toHistoryMessages`
+ * 从落库数据挂，实时由 `useChatMessage` 从 `custom:usage` 事件挂，两条来源同一套读取。
  */
 export const System = ({
   message,
@@ -37,6 +51,9 @@ export const System = ({
         )
         .join("\n\n")
     : ""
+  const token = pickToken(message.additional_kwargs?.token)
+  const rawDuration = message.additional_kwargs?.duration
+  const duration = typeof rawDuration === "number" ? rawDuration : null
 
   return (
     <div className="mt-4">
@@ -56,6 +73,7 @@ export const System = ({
         </ul>
       ) : null}
       {message.text ? <Markdown text={message.text} /> : null}
+      {token ? <TokenFooter token={token} duration={duration} /> : null}
     </div>
   )
 }

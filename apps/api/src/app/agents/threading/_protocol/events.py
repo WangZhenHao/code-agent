@@ -80,6 +80,11 @@ def is_root_lifecycle(event: Mapping[str, Any], name: str) -> bool:
 
     只认根命名空间：子图（codeAgent）跑完也会发一条 lifecycle completed，把它
     当终态会让客户端在外层图还在跑（后面还有 finish 节点）时就断开。
+
+    **两层命名空间都要看**：子图的 lifecycle 在线上的 `params.namespace` 也是 `[]`，
+    真正标识它来自子图的是 `data.namespace`（如 `["codeAgent:<uuid>"]`）。只看
+    params.namespace 会把子图完成误判成根完成；后果是 finish 还没跑（custom:usage
+    还没发）流就被当终态收尾，前端拿不到本轮用量。
     """
     if event.get("method") != "lifecycle":
         return False
@@ -91,5 +96,8 @@ def is_root_lifecycle(event: Mapping[str, Any], name: str) -> bool:
         return False
     data = params.get("data")
     if not is_record(data):
+        return False
+    data_namespace = data.get("namespace")
+    if isinstance(data_namespace, list) and len(data_namespace) != 0:
         return False
     return data.get("event") == name
