@@ -67,6 +67,7 @@ export * from './textContentBlockExtras';
 export * from './threadStateResponse';
 export * from './threadStateResponseTasksItem';
 export * from './threadStateResponseValues';
+export * from './tokenUsage';
 export * from './toolCall';
 export * from './toolCallArgs';
 export * from './toolCallChunk';

@@ -9,7 +9,7 @@
  * `/threads/{session_id}/stream` 的订阅参数（Agent Streaming Protocol）。
  *
  * 全部可省：默认订阅所有通道、从缓冲开头回放。字段语义见
- * app/agents/threading/protocol.py 的 `matches_subscription` 与
+ * app/agents/threading/_protocol/events.py 的 `matches_subscription` 与
  * `is_after_replay_cursor`。
  */
 export interface SubscribeParams {

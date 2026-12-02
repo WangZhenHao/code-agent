@@ -1,12 +1,13 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import {
   AIMessage as LangchainAIMessage,
   ToolMessage,
 } from "@langchain/core/messages"
 import type { BaseMessage } from "@langchain/core/messages"
+import { useExtension } from "@langchain/react"
 import type { useStreamContext } from "@langchain/react"
 import type { QueryClient } from "@tanstack/react-query"
 
@@ -15,7 +16,29 @@ import { getMessageChatMessageIdGetQueryKey } from "@/api/generated/chat/chat"
 import type { MessageListResponse } from "@/api/generated/model/messageListResponse"
 import { MessageItem } from "@/api/generated/model/messageItem"
 import { MessageMode } from "@/api/generated/model/messageMode"
+import type { TokenUsage } from "@/api/generated/model/tokenUsage"
 import { toHistoryMessages } from "@/lib/agent-stream/chat-history"
+
+/** finish 节点每轮发出的 `custom:usage` 事件 payload（see agents/node/finish.py）。 */
+type UsageExtension = {
+  id: string | null
+  duration: number | null
+  usage: TokenUsage | null
+}
+
+/** 落库同形的 usage part：与后端 `message_persistence._round_parts` 的最后一项一致。 */
+const toUsagePart = (ext: UsageExtension) => ({
+  type: "usage",
+  data: {
+    ...ext.usage,
+    ...(typeof ext.duration === "number" ? { duration: ext.duration } : {}),
+  },
+})
+
+const isUsagePart = (part: unknown): boolean =>
+  typeof part === "object" &&
+  part !== null &&
+  (part as { type?: unknown }).type === "usage"
 
 type ChatMessageSources = {
   sessionId: string
@@ -56,6 +79,20 @@ export const useChatMessage = ({
   // 本轮提交时选的模型 / 模式：流完成时回写 MessageItem 要用，但 stream 的
   // 事件里不带这两项，只能记在提交那一刻。
   const lastPromptRef = useRef<TypeParmas | null>(null)
+  // 回写时 usage 还没到，就把这条消息 id 记成待补位；事件走独立订阅（根通道
+  // 不含 custom），可能晚于 isLoading 翻转才到达，到了再往 parts 里追加。
+  const pendingUsageRef = useRef<string | null>(null)
+
+  // finish 节点推一条 custom:usage，带回本轮的真实 message.id / duration / usage。
+  // useExtension 会保留上一轮的值直到新事件到达，所以用「基线」判断：submit 时把
+  // 当前事件记为基线，只有相对基线变化的那一份才算本轮。回写缓存时用它，避免本轮
+  // 事件还没到时把上一轮的数字错写到本轮（写错比不显示更糟）。
+  const usageEvent = useExtension<UsageExtension>(stream, "usage")
+  const [usageBaseline, setUsageBaseline] = useState<UsageExtension | null>(
+    null
+  )
+  const liveUsageEvent =
+    usageEvent !== undefined && usageEvent !== usageBaseline ? usageEvent : null
 
   // 摊平后按消息 id 去重：缓存里可能同时有「服务端落库行」和「流结束时本地
   // append 的行」，两边的 parts 是同一批 lc_run--* id，不去重会撞 React key。
@@ -96,6 +133,36 @@ export const useChatMessage = ({
     [queryClient, sessionId]
   )
 
+  // usage 事件晚于流结束到达时，把它追加到刚回写的缓存消息的 parts 里。
+  const patchRoundUsage = useCallback(
+    (roundId: string, ext: UsageExtension) => {
+      if (!ext.usage) return
+      const usagePart = toUsagePart(ext)
+      queryClient.setQueryData(
+        getMessageChatMessageIdGetQueryKey(sessionId),
+        (prev: MessageListResponse | undefined) =>
+          prev
+            ? {
+                ...prev,
+                data: prev.data.map((item) => {
+                  if (item.id !== roundId) return item
+                  // parts 是联合数组，先摊平成 unknown[] 再追加。
+                  const parts = (item.parts ?? []) as unknown[]
+                  if (parts.some(isUsagePart)) return item
+                  return {
+                    ...item,
+                    // 事件带回落库后的真实 id（点赞要用），顺手修正。
+                    ...(ext.id ? { id: ext.id } : {}),
+                    parts: [...parts, usagePart] as MessageItem["parts"],
+                  }
+                }),
+              }
+            : prev
+      )
+    },
+    [queryClient, sessionId]
+  )
+
   // 流结束时把这一轮写回历史缓存，刷新后仍能看到。
   useEffect(() => {
     const finished = wasLoading.current && !stream.isLoading
@@ -116,27 +183,50 @@ export const useChatMessage = ({
       (message) => !message.id || !roundBaselineRef.current.has(message.id)
     )
     const lastPrompt = lastPromptRef.current
+    const ext = liveUsageEvent
+    const parts = roundMessages
+      // 工具结果也要写进去，否则刷新后展开 tool_call 是空的。
+      .filter(
+        (message) =>
+          LangchainAIMessage.isInstance(message) ||
+          ToolMessage.isInstance(message)
+      )
+      // StoredMessage 是 interface，没有索引签名，直接赋给
+      // `{ [key: string]: unknown }[]` 那一支过不了 TS；运行时形状就是普通对象。
+      .map((message) => message.toDict() as unknown as Record<string, unknown>)
+    // 与后端落库同形：usage（连同 duration）作为 parts 最后一项，历史回显只认这一项。
+    if (ext?.usage) {
+      parts.push(toUsagePart(ext))
+    }
+    const roundId = ext?.id ?? last.id ?? crypto.randomUUID()
     appendChatMessage({
-      id: last.id ?? crypto.randomUUID(),
+      // 事件带回落库后的真实 id（点赞要用），缺失时退回 LangChain id。
+      id: roundId,
       role: "assistant",
       status: "complete",
       model: lastPrompt?.model ?? "",
       mode: lastPrompt?.mode ?? MessageMode.agent,
-      parts: roundMessages
-        // 工具结果也要写进去，否则刷新后展开 tool_call 是空的。
-        .filter(
-          (message) =>
-            LangchainAIMessage.isInstance(message) ||
-            ToolMessage.isInstance(message)
-        )
-        // StoredMessage 是 interface，没有索引签名，直接赋给
-        // `{ [key: string]: unknown }[]` 那一支过不了 TS；运行时形状就是普通对象。
-        .map(
-          (message) => message.toDict() as unknown as Record<string, unknown>
-        ),
+      parts,
       created_at: new Date().toISOString(),
     })
-  }, [stream.isLoading, stream.messages, streamLiveMessage, appendChatMessage])
+    // usage 没赶上这次回写：留个待补位的 id，事件到了再追加。
+    pendingUsageRef.current = ext?.usage ? null : roundId
+  }, [
+    stream.isLoading,
+    stream.messages,
+    streamLiveMessage,
+    liveUsageEvent,
+    appendChatMessage,
+  ])
+
+  // 回写时 usage 还没到（事件在另一条订阅上，可能晚于 isLoading 翻转）：
+  // 到达后追加到那条消息的 parts，不必等刷新。
+  useEffect(() => {
+    const roundId = pendingUsageRef.current
+    if (!roundId || !liveUsageEvent?.usage) return
+    pendingUsageRef.current = null
+    patchRoundUsage(roundId, liveUsageEvent)
+  }, [liveUsageEvent, patchRoundUsage])
 
   const submit = (prompt: TypeParmas) => {
     if (stream.isLoading) return false
@@ -144,6 +234,10 @@ export const useChatMessage = ({
     // 新一轮开始：完成回写用的是这一轮的 model / mode，上一轮的不能留。
     lastPromptRef.current = prompt
     syncedRef.current = null
+    pendingUsageRef.current = null
+    // 清掉上一轮的 usage：把当前事件记为基线，本轮新事件到达前 liveUsage 为 null；
+    // 本轮若在首次模型调用前就中断，后端会发 usage=null，也不会沿用上一轮数字。
+    setUsageBaseline(usageEvent ?? null)
     // 记下当前已存在的消息 id，回写时据此只取本轮新增的部分。
     roundBaselineRef.current = new Set(
       stream.messages.flatMap((message) => (message.id ? [message.id] : []))

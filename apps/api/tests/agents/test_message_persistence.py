@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import unittest
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.agents.message_persistence import _part_for_storage
+from app.agents.message_persistence import (
+    _part_for_storage,
+    _round_parts,
+    _sum_usage,
+)
 
 _CODE = "export default function RootLayout() { return null }\n" * 10
 
@@ -66,6 +70,76 @@ class PartForStorageTest(unittest.TestCase):
         self.assertEqual(
             data, {"type": "tool", "id": "tool_1", "tool_call_id": "call_1"}
         )
+
+
+class RoundPartsTest(unittest.TestCase):
+    def test_usage_part_carries_token_and_duration(self) -> None:
+        parts, token = _round_parts(
+            [
+                AIMessage(
+                    content="done",
+                    usage_metadata={
+                        "input_tokens": 1000,
+                        "output_tokens": 100,
+                        "total_tokens": 1100,
+                        "input_token_details": {"cache_read": 800},
+                    },
+                )
+            ],
+            1234,
+        )
+        assert token is not None
+        # usage 作为最后一项落库，带上本轮 duration，前端只认这一项。
+        self.assertEqual(parts[-1]["type"], "usage")
+        self.assertEqual(parts[-1]["data"], {**token, "duration": 1234})
+        self.assertEqual(token["total_tokens"], 1100)
+
+    def test_no_usage_part_when_no_usage(self) -> None:
+        parts, token = _round_parts([HumanMessage(content="hi")], 500)
+        self.assertIsNone(token)
+        self.assertFalse(any(part.get("type") == "usage" for part in parts))
+
+
+class SumUsageTest(unittest.TestCase):
+    def test_sums_ai_usage_and_ignores_other_roles(self) -> None:
+        round_messages = [
+            HumanMessage(content="hi"),
+            AIMessage(
+                content="",
+                usage_metadata={
+                    "input_tokens": 1000,
+                    "output_tokens": 100,
+                    "total_tokens": 1100,
+                    "input_token_details": {"cache_read": 800},
+                },
+            ),
+            ToolMessage(content="ok", tool_call_id="call_1"),
+            AIMessage(
+                content="done",
+                usage_metadata={
+                    "input_tokens": 2000,
+                    "output_tokens": 200,
+                    "total_tokens": 2200,
+                    "input_token_details": {"cache_read": 1500},
+                },
+            ),
+            AIMessage(content="no usage"),
+        ]
+
+        self.assertEqual(
+            _sum_usage(round_messages),
+            {
+                "input_tokens": 3000,
+                "output_tokens": 300,
+                "total_tokens": 3300,
+                "cache_read_tokens": 2300,
+                "llm_calls": 2,
+            },
+        )
+
+    def test_none_when_no_usage(self) -> None:
+        self.assertIsNone(_sum_usage([]))
+        self.assertIsNone(_sum_usage([HumanMessage(content="hi")]))
 
 
 if __name__ == "__main__":

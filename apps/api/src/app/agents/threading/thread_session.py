@@ -40,6 +40,7 @@ from langchain.agents.middleware.internal_call_transformer import (
     InternalCallTransformer,
 )
 from langchain_core._api import LangChainBetaWarning
+from langgraph.stream import CustomTransformer
 
 from app.agents.helper.abort_agent import register, signal_abort, unregister
 from app.agents.node.state import State
@@ -267,7 +268,11 @@ class ThreadSession:
                     # 摘要中间件发起的模型调用带 `lc_internal_call` 标记。父图的流
                     # 拿不到子图的 mux，要显式传这个 transformer 才能把内部调用的
                     # token 从事件日志里剔掉。
-                    transformers=(InternalCallTransformer,),
+                    #
+                    # CustomTransformer 必须注册：v3 流默认不启用 `custom` 通道，
+                    # 不注册的话节点里 get_stream_writer() 写的东西不会出现在事件
+                    # 流里（finish 推的 custom:usage 就会被静默丢掉）。
+                    transformers=(InternalCallTransformer, CustomTransformer),
                 )
                 async for raw_event in run:
                     # 只认**根**命名空间的终态。子图（codeAgent）跑完也会发一条
