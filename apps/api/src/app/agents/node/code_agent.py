@@ -1,25 +1,43 @@
 """codeAgent 节点：按计划读写沙箱内文件。"""
 
+import asyncio
 import logging
 import typing
 
-from langchain.agents import create_agent
+from deepagents import (
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    create_deep_agent,
+    register_harness_profile,
+)
 from langchain.agents.middleware import ClearToolUsesEdit, ContextEditingMiddleware
 from langchain.messages import HumanMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
+from app.agents.backend import K8sSandboxBackend
 from app.agents.helper.abort_agent import abort_update, run_agent_with_abort
 from app.agents.helper.agent_prompt import generate_system_prompt
 from app.agents.helper.middleware import TrackingSummarization
 from app.agents.helper.tool_recorder import ToolRecorder
 from app.agents.llm import get_model
 from app.agents.node.state import State
-from app.agents.tools import create_tools
 from app.agents.tools._common import WORKSPACE
+from app.agents.tools.skill import build_read_skill_tool
 from app.api.sandbox.client.sandbox import get_sandbox_for_id
 
 logger = logging.getLogger(__name__)
+
+# deepagents 默认额外挂一个 general-purpose 子 agent（task 工具）。子 agent 有
+# 自己的中间件栈，不经过 ToolRecorder，它的工具调用在 tool_calls 表 / SSE 里是
+# 盲区。当前先按单 agent 运行；将来要开子 agent 时，必须把 ToolRecorder 也注入
+# 子 agent 的 middleware。profile 按 provider 注册（get_model 传的是实例，没有
+# provider:model 字符串），实测 provider 取值为 anthropic/openai/deepseek/moonshot。
+_DISABLE_GENERAL_PURPOSE_SUBAGENT = HarnessProfile(
+    general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False)
+)
+for _provider in ("anthropic", "openai", "deepseek", "moonshot"):
+    register_harness_profile(_provider, _DISABLE_GENERAL_PURPOSE_SUBAGENT)
 
 
 async def code_agent(state: State, config: RunnableConfig):
@@ -30,8 +48,9 @@ async def code_agent(state: State, config: RunnableConfig):
     的 messages 流里——本来它们全被 invoke 憋在节点内部，外层只剩一个最终结果。
     """
     session_id = state["session"]["id"]
-    sandbox = get_sandbox_for_id(session_id)
-    tools = create_tools(sandbox, mode=state["mode"])
+    # 沙箱查找是同步 k8s/SDK 调用，别卡住事件循环（其余沙箱调用点也都走 to_thread）。
+    sandbox = await asyncio.to_thread(get_sandbox_for_id, session_id)
+    backend = K8sSandboxBackend(sandbox, session_id)
     model = get_model(state["model"])
     system_prompt = generate_system_prompt(
         cwd=WORKSPACE, mode=state["mode"], project_context=""
@@ -60,10 +79,14 @@ async def code_agent(state: State, config: RunnableConfig):
         keep=("tokens", 20_000),
     )
 
-    agent = create_agent(
+    agent = create_deep_agent(
         model=model,
-        tools=tools,
+        # deepagents 的 ls / read_file / write_file / edit_file / delete / glob /
+        # grep / execute 由 backend 提供，是**追加**到内置工具集上的，不在这里重复；
+        # read_skill 读主机上的技能包，与沙箱无关，仍作为额外工具挂进来。
+        tools=[build_read_skill_tool()],
         system_prompt=system_prompt,
+        backend=backend,
         # ToolRecorder 必须在工具执行链上：结果落 tool_calls 表，SSE 只推
         # tool_call_id，前端按 id 查询（见 helper/tool_recorder.py）。
         middleware=[context_editing, summarization, ToolRecorder(session_id)],
@@ -77,7 +100,7 @@ async def code_agent(state: State, config: RunnableConfig):
     input_messages = messages + [inputMessage]
 
     # 透传父 config（不要自造只带 thread_id 的 config——那样会丢掉回调，子 agent 的
-    # 流式事件就回不到外层）。create_agent 默认无 checkpointer，复用父 thread_id 无副作用。
+    # 流式事件就回不到外层）。create_deep_agent 不挂 checkpointer，复用父 thread_id 无副作用。
     # 赛跑与中止判定都在 run_agent_with_abort 里。
     #
     # 异常（最典型是模型请求超时）**必须在这里吞掉、转成正常状态更新**，不能让节点
