@@ -13,6 +13,7 @@ help: ## 显示所有命令
 install: ## 安装前后端依赖
 	cd apps/web && $(PNPM) install
 	cd apps/admin && $(PNPM) install
+	cd package/codegen && $(PNPM) install
 	cd $(PY) && $(UV) sync
 
 dev: ## 起本地全栈（web + admin）
@@ -54,36 +55,43 @@ lint: ## 前后端 lint（eslint + prettier 一致性 + ruff + mypy）
 	cd apps/admin && $(PNPM) lint
 	cd apps/web && $(PNPM) format:check
 	cd apps/admin && $(PNPM) format:check
+	cd package/codegen && $(PNPM) lint && $(PNPM) format:check
 	cd $(PY) && $(UV) run ruff check . && $(UV) run ruff format --check . && $(UV) run mypy
 	$(MAKE) gen-ws-check
 
 lint-fix: ## lint 自动修复（eslint --fix + ruff check --fix）
 	cd apps/web && $(PNPM) lint:fix
 	cd apps/admin && $(PNPM) lint:fix
+	cd package/codegen && $(PNPM) lint:fix && $(PNPM) format
 	cd $(PY) && $(UV) run ruff check --fix . && $(UV) run ruff format .
 
 typecheck: ## 前端类型检查（tsc）
 	cd apps/web && $(PNPM) typecheck
 	cd apps/admin && $(PNPM) typecheck
+	cd package/codegen && $(PNPM) typecheck
 
 fmt: ## 格式化全部（prettier + ruff format）
 	cd apps/web && $(PNPM) format
 	cd apps/admin && $(PNPM) format
+	cd package/codegen && $(PNPM) format
 	cd $(PY) && $(UV) run ruff format . && $(UV) run ruff check --fix .
 
 fmt-check: ## 只检查格式，不改文件
 	cd apps/web && $(PNPM) format:check
 	cd apps/admin && $(PNPM) format:check
+	cd package/codegen && $(PNPM) format:check
 	cd $(PY) && $(UV) run ruff format --check .
 
 test: ## 跑测试（unittest；测试不依赖 pytest）
 	cd $(PY) && $(UV) run python -m unittest discover -s tests
+	cd package/codegen && $(PNPM) test
 
 build: ## 构建全部
 	cd apps/web && $(PNPM) build
 	cd apps/admin && $(PNPM) build
+	cd package/codegen && $(PNPM) build
 
 clean: ## 清理构建产物
-	rm -rf node_modules apps/*/node_modules packages/*/node_modules
-	rm -rf apps/web/.next apps/*/dist
+	rm -rf node_modules apps/*/node_modules package/*/node_modules packages/*/node_modules
+	rm -rf apps/web/.next apps/*/dist package/*/dist
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +

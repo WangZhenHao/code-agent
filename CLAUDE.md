@@ -16,7 +16,7 @@ apps/admin (Vite+React :5174) ──REST──▶
 | `apps/web` | Next.js (App Router) / Tailwind / shadcn / zustand | 用户端对话界面，流式渲染 | `apps/web/CLAUDE.md` |
 | `apps/admin` | Vite / React 19 / Ant Design / Tailwind | 管理台 | `apps/admin/CLAUDE.md` |
 
-其他目录：`deploy/`（沙箱 CRD、router、镜像、Ingress 的 k8s 清单与安装脚本）、`docs/`、`templete/`（沙箱内项目模板）。
+其他目录：`deploy/`（沙箱 CRD、router、镜像、Ingress 的 k8s 清单与安装脚本）、`docs/`、`templete/`（沙箱内项目模板）、`package/codegen`（独立脚手架 CLI，模板放在其 `template/` 下）。
 
 ## 本地依赖服务
 
