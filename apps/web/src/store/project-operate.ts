@@ -23,7 +23,16 @@ interface Operation {
 }
 
 interface ProjectOperateState {
+  /** 当前数据属于哪个项目；与路由 id 不一致时整份重置 */
+  projectId: string | null
+
   operation: Operation
+
+  /**
+   * 对齐当前项目：id 与 store 里记录的不同（含首次进入、从别的项目切过来），
+   * 丢掉上一个项目的 operation，回到初始状态。
+   */
+  syncProject: (projectId: string) => void
 
   /** 批量更新 operation 的字段（浅 merge） */
   updateField: (patch: Partial<Operation>) => void
@@ -61,7 +70,14 @@ const INITIAL_OPERATION: Operation = {
 export const useProjectOperateStore = create<ProjectOperateState>()(
   persist(
     (set) => ({
+      projectId: null,
       operation: INITIAL_OPERATION,
+      syncProject: (projectId) =>
+        set((state) =>
+          state.projectId === projectId
+            ? state
+            : { projectId, operation: INITIAL_OPERATION }
+        ),
       updateField: (patch) =>
         set((state) => ({
           operation: { ...state.operation, ...patch },
@@ -125,6 +141,7 @@ export const useProjectOperateStore = create<ProjectOperateState>()(
       // icon 现在是字符串，可以和 content 一起存进 localStorage。
       // canClose 必须一起存：丢了它，刷新后文件 tab 就没有关闭图标了。
       partialize: (state) => ({
+        projectId: state.projectId,
         operation: {
           currentTab: state.operation.currentTab,
           showCodeFileTree: state.operation.showCodeFileTree,
