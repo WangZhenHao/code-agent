@@ -10,6 +10,7 @@ import Left from "./left"
 import Right from "./right"
 import { useDetailChatDetailIdGet } from "@/api/generated/chat/chat"
 import { useProjectDetailStore } from "@/store/project-detail"
+import { useProjectOperateStore } from "@/store/project-operate"
 import React from "react"
 
 const Client = () => {
@@ -18,6 +19,12 @@ const Client = () => {
   const { id: sessionId } = useParams<{ id: string }>()
   const detailInfoData = useDetailChatDetailIdGet(sessionId)
   const setInfo = useProjectDetailStore((state) => state.setInfo)
+  const syncProject = useProjectOperateStore((state) => state.syncProject)
+
+  // 项目 id 变了就丢掉上一个项目的 tab / 打开的文件
+  React.useEffect(() => {
+    syncProject(sessionId)
+  }, [sessionId, syncProject])
 
   // 将获取到的详情数据设置到全局状态中
   React.useEffect(() => {

@@ -31,6 +31,17 @@ class TrackingSummarization(SummarizationMiddleware):
 
     triggered: bool = False
 
+    @property
+    def name(self) -> str:
+        """沿用 deepagents 公开的 summarization 名称。
+
+        `create_deep_agent` 按 `.name` 合并用户中间件：同名替换、否则追加。
+        不改回 `TrackingSummarization`，否则两套 summarization 会同时跑（
+        deepagents 那套是非破坏性的，会保留原始 messages），下面 `triggered` 与
+        `current_round_messages` 的语义也会跟着失真。
+        """
+        return "SummarizationMiddleware"
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # 不能写成类属性：那样所有实例会共享同一个 dict。

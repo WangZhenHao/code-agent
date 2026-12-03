@@ -12,6 +12,7 @@ dependencies = [
     "apscheduler>=3.11.0",
     "asyncpg>=0.31.0",
     "cuid2>=2.0.1",
+    "deepagents>=0.7.44",
     "fastapi[standard]>=0.141.1",
     "greenlet>=3.5.6",
     "k8s-agent-sandbox>=1.0.4",

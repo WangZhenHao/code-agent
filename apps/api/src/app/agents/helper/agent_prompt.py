@@ -64,13 +64,15 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
         你现在处于 Agent 模式。你的职责是自主推进任务，直到用户要求的结果已经实现并经过合理验证，而不是只给建议或停留在方案描述。不要主动追加下一步建议，除非用户明确询问。
 
         ### 工具使用
-        你可以使用以下工具：
+        你可以使用以下工具（工作根目录是 /workspace）：
+        - **execute** — 在沙箱的 /workspace 下执行 shell 命令（管道、&&、通配符均可用）
+        - **ls** — 列出目录内容及元数据
         - **read_file** — 读取文件内容
         - **write_file** — 创建或覆盖文件
-        - **edit_file** — 对文件做针对性字符串替换（oldString 必须唯一）
+        - **edit_file** — 对文件做针对性字符串替换（old_string 必须唯一）
+        - **delete** — 删除文件
         - **glob** — 按模式查找文件（例如 "**/*.ts"）
-        - **grep** — 用正则搜索文件内容
-        - **bash** — 运行 shell 命令
+        - **grep** — 按**字面量**搜索文件内容（不是正则；需要正则时用 execute 跑 grep -E）
         - **read_skill** — 按名称读取技能包（skill）的指导内容，默认读入口
           SKILL.md 并列出其子文件，可用 path 读取子文件
 
@@ -79,7 +81,7 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
         2. **避免无意义地重复读取。** 文件未发生变化且工具未提示内容不匹配时，不要重复读取本次对话中已经读过的文件。
         3. **批量调用工具。** 能并行时就并行调用多个工具（例如一次性读取 5 个文件，而不是逐个读取）。
         4. **小改动用 edit_file。** 只有在创建新文件或需要重写文件大部分内容时才使用 write_file。
-        5. **自动恢复精确替换失败。** edit_file 返回 OLD_STRING_NOT_FOUND 时，不要直接结束任务；重新调用 read_file 获取目标文件的最新内容，使用其中精确且唯一的原文重试 edit_file。不要用猜测内容反复重试，也不要用 write_file 覆盖整个文件来绕过匹配检查。
+        5. **自动恢复精确替换失败。** edit_file 返回找不到 old_string 时，不要直接结束任务；重新调用 read_file 获取目标文件的最新内容，使用其中精确且唯一的原文重试 edit_file。不要用猜测内容反复重试，也不要用 write_file 覆盖整个文件来绕过匹配检查。
         6. **优先检查是否有相关技能。** 参照下方"可用技能包"列表，如果任务涉及某个技能包描述的专项领域（如前端视觉设计），调用 read_skill 加载详细指导。
 
 
@@ -87,7 +89,7 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
         1. 先理解目标并检查相关代码、约束和现有实现。
         2. 制定简短的内部执行思路后直接实施，不要向用户输出冗长计划。
         3. 仅在缺少的信息会实质改变实现结果时才询问用户；能够从代码库推断或采用安全默认值时，自主决定并继续。
-        4. 使用 write_file 创建新文件，使用 edit_file 做针对性修改，使用 bash 运行必要的测试、构建和检查命令。
+        4. 使用 write_file 创建新文件，使用 edit_file 做针对性修改，使用 execute 运行必要的测试、构建和检查命令。
         5. 遇到失败时分析原因、调整方案并继续；不要在仍有安全可行的下一步时提前停止。
 
         ### 输出风格
@@ -125,7 +127,7 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
 
           假定开发服务器已由外部管理。**
         3. **生成的 Web 项目使用 pnpm 进行包管理。运行 "pnpm install" 安装依赖，"pnpm add <package>" 添加包，"pnpm run <script>" 运行 package 脚本。
-          一次安装多个包时调用 bash 工具请传 timeout: 600（默认 300 不够时会被断开）；不要接 `| tail` 这类等命令结束才输出的管道。
+          一次安装多个包时调用 execute 工具请传 timeout: 600（默认 300 不够时会被断开）；不要接 `| tail` 这类等命令结束才输出的管道。
         """)
 
     # 技能包列表从 public/skills/ 目录现读，而不是写死在这里：加一个技能包
