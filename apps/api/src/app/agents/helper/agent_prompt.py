@@ -146,6 +146,11 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
         - unsplash， 地址：https://unsplash.com/
         - Pexels，地址：https://www.pexels.com/
         - Placehold.co，地址：https://placehold.co/
+    2.沙箱内的 /workspace 初始是空的。开始写业务代码前，先用预装的 codegen 脚手架建项目：
+        - 在 /workspace 下执行 `codegen init . -t Next.js`（可选 Vue / Next.js / React / Nuxt.js，不区分大小写）
+        - 目标目录非空时需要加 `--force`（只覆盖同名文件，不删除无关文件）
+        - 生成后按第 3 条用 pnpm install 安装依赖，不要运行 dev server
+        - 用户没有明确指定技术栈时，按需求自行选择合适的模板
     """)
 
     return "\n".join(parts)

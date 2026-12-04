@@ -63,10 +63,15 @@ export async function runInit(
   }
 
   const projectName = basename(destDir)
-  const files = await copyTemplate(srcDir, destDir, {
-    projectName,
-    packageName: toPackageName(projectName),
-  })
+  const files = await copyTemplate(
+    srcDir,
+    destDir,
+    {
+      projectName,
+      packageName: toPackageName(projectName),
+    },
+    { force: options.force }
+  )
 
   return { directory: destDir, template, files }
 }

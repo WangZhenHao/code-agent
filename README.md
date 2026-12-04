@@ -48,9 +48,14 @@ deploy/api/agent-sandbox/install.sh
 # 1.2 安装 router（数据面，SDK 要连的就是它的 sandbox-router-svc）
 deploy/api/agent-sandbox-router/install.sh
 
-# 1.3 构建沙箱基础镜像（Next.js 模板 + Node 24 + 官方运行时）
+# 1.3 构建沙箱基础镜像（官方运行时 + Node 24 + codegen CLI）
+# 镜像内已预装 codegen（模板在 /opt/codegen/template），/workspace 初始为空，
+# 由 agent 在会话里执行 `codegen init . -t Next.js|Vue|React|Nuxt.js` 建项目。
 docker build -f deploy/api/sandbox-image/Dockerfile \
   -t code-agent/sandbox-base:latest .
+
+# 快速确认镜像里的 codegen 可用
+docker run --rm --entrypoint codegen code-agent/sandbox-base:latest -v
 
 # docker build 只写进 Docker 的镜像库，不会同步到集群节点的 containerd。
 # 不导入的话 kubelet 会命中节点里那份旧镜像（事件里显示 "already present on

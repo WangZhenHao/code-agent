@@ -101,6 +101,29 @@ test("runInit refuses a non-empty target unless forced", async () => {
   assert.equal(await readFile(join(dest, "keep.txt"), "utf8"), "keep")
 })
 
+test("runInit --force overwrites files that already exist", async () => {
+  const dest = join(cwd, "stale")
+  await mkdir(dest, { recursive: true })
+  await writeFile(join(dest, "package.json"), "stale content")
+  await writeFile(join(dest, ".gitignore"), "stale ignore")
+
+  const result = await runInit("stale", {
+    template: "vue",
+    templateRoot: templates,
+    force: true,
+  })
+
+  assert.deepEqual(
+    JSON.parse(await readFile(join(dest, "package.json"), "utf8")),
+    { name: "stale" }
+  )
+  assert.equal(
+    await readFile(join(dest, ".gitignore"), "utf8"),
+    "node_modules\n"
+  )
+  assert.ok(result.files.includes("package.json"))
+})
+
 test("runInit accepts an empty existing directory", async () => {
   await mkdir(join(cwd, "empty"), { recursive: true })
   const result = await runInit("empty", {

@@ -44,9 +44,14 @@ deploy/api/agent-sandbox/install.sh
 # 1.2 Install the router (data plane — the SDK connects to its sandbox-router-svc)
 deploy/api/agent-sandbox-router/install.sh
 
-# 1.3 Build the base sandbox image (Next.js template + Node 24 + official runtime)
+# 1.3 Build the base sandbox image (official runtime + Node 24 + codegen CLI)
+# codegen is preinstalled (templates at /opt/codegen/template); /workspace starts
+# empty and the agent scaffolds it with `codegen init . -t Next.js|Vue|React|Nuxt.js`.
 docker build -f deploy/api/sandbox-image/Dockerfile \
   -t code-agent/sandbox-base:latest .
+
+# Quick check that codegen is available in the image
+docker run --rm --entrypoint codegen code-agent/sandbox-base:latest -v
 
 # docker build only writes to Docker's image store; it does not sync into the
 # cluster node's containerd. Without importing it, kubelet hits the old image
