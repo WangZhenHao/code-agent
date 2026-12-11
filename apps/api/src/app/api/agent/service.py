@@ -98,7 +98,7 @@ async def start_agent_run(state: State) -> str:
     # create_sandbox_for_id，那个不去重，每调一次建一个。
     sandbox = await start_sandbox(session_id)
     # 预览在后台确保可用（探测 3000 端口，就绪后写库并推给前端），不等它。
-    start_preview(session_id, sandbox)
+    # start_preview(session_id, sandbox)
 
     return await get_session(session_id).start_run(state)
 
