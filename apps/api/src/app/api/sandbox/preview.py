@@ -1,13 +1,17 @@
-"""沙箱内的预览服务：拉起 Next dev server、探测端口、写库、推给前端。
+"""沙箱内的预览服务：探测 / 兜底拉起 dev server、写库、推给前端。
 
-启动入口是 `start_preview(session_id, sandbox)` —— 同步函数，起一个后台任务
-就返回，调用方（`start_agent_run`）不必等 Next 首次编译完成的十几秒。
+开发服务器由 agent 通过 `install_dependencies` / `start_web_server` 工具主动拉起
+（见 `agents/tools/dev_server.py`）。本模块负责两件事：
 
-就绪的判据是 `localhost:3000` 返回 200，而不是「命令跑完了」：`pnpm run dev` 用
-nohup 丢到后台，命令本身立刻返回，那不代表服务可用。
+1. **探测与兜底**：每次 agent run 开始时 `start_preview` 在后台跑一遍——服务已在
+   跑就同步状态；`/workspace` 里有 `node_modules` 但服务没起来（典型是沙箱被
+   sweeper 暂停后恢复，PVC 里的依赖还在）就兜底拉起一次；项目还没建好则保持
+   idle，不再像以前那样每次都落一个 failed。
+2. **状态出口**：写 `sessions.preview_*` 并推 `web.server_status_changed`。
+   agent 工具与本模块共用 `ensure_dev_server`，靠同一把按会话的锁避免两边同时
+   探测失败、各起一个 dev server 抢 3000。
 
-推送走 `ws.core.events.publish`（进程内），事件是 `events.SERVER_STATUS_CHANGED`，
-`params.preview` 与 `web.preview_status` 应答同形状（`PreviewStatusResult`）。
+就绪的判据仍是 `localhost:3000` 返回 200，而不是「命令跑完了」。
 
 另外承载 WS 层「读预览状态」的两个纯函数：`resolve_devbox`（归属校验）与
 `preview_params`（Session 行 → 预览对象）。放这里是因为它们和推送共用同一份
@@ -19,7 +23,7 @@ import asyncio
 import logging
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from k8s_agent_sandbox.sandbox import Sandbox
 from sqlalchemy import func, select, update
@@ -31,6 +35,7 @@ from app.api.ws.core.auth import CLOSE_NOT_FOUND, WsAuthError
 from app.api.ws.schemas import (
     PreviewStatusResult,
     ServerStatusChangedParams,
+    SetupStatusChangedParams,
 )
 from app.db.models.session import PreviewStatus, Session, SessionStatus
 from app.db.session import SessionLocal
@@ -53,6 +58,13 @@ PROBE_COMMAND = (
     f"sh -c 'curl -sL -o /dev/null -w %{{http_code}} localhost:{DEV_PORT}/ 2>/dev/null'"
 )
 
+# 是否已经可以兜底启动：有项目、且依赖装过。两者缺一都说明 agent 还没走到启动
+# 这一步，此时自动拉起只会白跑并落一个 failed。
+HAS_DEPS_COMMAND = (
+    "sh -c 'test -f /workspace/package.json && test -d /workspace/node_modules; "
+    "echo $?'"
+)
+
 # 首次编译通常十几秒，给足余量。
 _PROBE_INTERVAL = 1.5
 _PROBE_ATTEMPTS = 60
@@ -62,6 +74,10 @@ _tasks: set[asyncio.Task] = set()
 
 # WS 触发的「启沙箱 + 起预览」任务，按 session_id 去重；_tasks 负责强引用。
 _ensure_tasks: dict[str, asyncio.Task] = {}
+
+# agent 工具与 run 开头的兜底共用同一把锁：否则两边同时探测失败会各起一个
+# dev server，后起的那个因端口占用直接失败。
+_start_locks: dict[str, asyncio.Lock] = {}
 
 
 def preview_payload(status: str, preview_url: str | None) -> dict[str, Any]:
@@ -167,30 +183,53 @@ async def _start_sandbox_then_preview(session_id: str) -> None:
 
 
 async def _ensure(session_id: str, sandbox: Sandbox) -> None:
-    try:
-        url = sandbox_url(sandbox)
-        # 同一会话第二次发消息的常态：dev server 还在跑，重启只会白等一次编译。
-        if await asyncio.to_thread(_probe, sandbox):
-            status = PreviewStatus.running
-            # 已经在跑且库里也已经是 running（URL 相同）说明状态没变、前端早就
-            # 拿到过这次推送，重复写库 + 重复推送只会让 UI 无谓地闪一下。
-            current_status, current_url = await _current_preview(session_id)
-            if current_status == status.value and current_url == url:
-                return
-        else:
-            await persist_preview(session_id, PreviewStatus.building, None, None)
-            ready = await asyncio.to_thread(_start_and_wait, sandbox)
-            status = PreviewStatus.running if ready else PreviewStatus.failed
-            if not ready:
-                logger.warning(
-                    "预览未在预期时间内就绪 id=%s，看看沙箱内 /tmp/next.log", session_id
-                )
+    """每个 run 开头跑一遍：同步状态，必要时兜底拉起。
 
-        await persist_preview(session_id, status, url, datetime.now(UTC))
-        _publish(session_id, status, url)
+    只有 `/workspace` 里已经有 package.json + node_modules 才动手。项目还没建、
+    依赖还没装时 agent 会自己调工具，这里保持 idle——以前无条件尝试启动，空目录
+    的会话每次发消息都落一个 failed，前端一进来就是错误态。
+    """
+    try:
+        if not await asyncio.to_thread(has_dependencies, sandbox):
+            return
+        await ensure_dev_server(session_id, sandbox)
     except Exception:
         # 后台任务里的异常没有调用方接，只能记日志，不能让任务静默死掉。
         logger.exception("预览启动失败 id=%s", session_id)
+
+
+async def ensure_dev_server(session_id: str, sandbox: Sandbox) -> bool:
+    """保证 dev server 可用：已就绪就同步状态，否则拉起并轮询。
+
+    agent 的 `start_web_server` 工具与 run 开头的兜底都走这里，所以按会话加锁
+    （见 `_start_locks`）；重复调用在锁内会先 probe，已在跑就不会重启。
+    返回是否就绪，调用方据此决定工具结果与事件。
+    """
+    lock = _start_locks.setdefault(session_id, asyncio.Lock())
+    async with lock:
+        url = sandbox_url(sandbox)
+        if await asyncio.to_thread(_probe, sandbox):
+            # 状态没变（库里已是同一 URL 的 running）就不重复写库 + 推送，
+            # 否则前端会因为同一条推送无谓地闪一下。
+            current_status, current_url = await _current_preview(session_id)
+            if current_status == PreviewStatus.running.value and current_url == url:
+                return True
+            await persist_preview(
+                session_id, PreviewStatus.running, url, datetime.now(UTC)
+            )
+            _publish(session_id, PreviewStatus.running, url)
+            return True
+
+        await persist_preview(session_id, PreviewStatus.building, None, None)
+        ready = await asyncio.to_thread(start_and_wait, sandbox)
+        status = PreviewStatus.running if ready else PreviewStatus.failed
+        if not ready:
+            logger.warning(
+                "预览未在预期时间内就绪 id=%s，看看沙箱内 /tmp/next.log", session_id
+            )
+        await persist_preview(session_id, status, url, datetime.now(UTC))
+        _publish(session_id, status, url)
+        return ready
 
 
 async def _current_preview(session_id: str) -> tuple[str | None, str | None]:
@@ -220,6 +259,28 @@ def _publish(session_id: str, status: PreviewStatus, url: str | None) -> None:
         logger.warning("预览状态推送失败 id=%s", session_id, exc_info=True)
 
 
+def publish_setup(
+    session_id: str,
+    stage: Literal["dependencies", "server"],
+    status: Literal["running", "success", "failed"],
+    message: str | None = None,
+) -> None:
+    """推送 ``web.setup_status_changed``：agent 准备环境的进度。
+
+    和 `_publish` 一样是尽力而为——没人连着返回 0，序列化失败也不该影响工具本身。
+    """
+    try:
+        events.publish(
+            session_id,
+            events.SETUP_STATUS_CHANGED,
+            SetupStatusChangedParams(stage=stage, status=status, message=message),
+        )
+    except Exception:
+        logger.warning(
+            "准备进度推送失败 id=%s stage=%s", session_id, stage, exc_info=True
+        )
+
+
 def _probe(sandbox: Sandbox) -> bool:
     """同步探测：dev server 已经在应答。任何异常都当没就绪。"""
     commands = sandbox.commands
@@ -232,7 +293,38 @@ def _probe(sandbox: Sandbox) -> bool:
         return False
 
 
-def _start_and_wait(sandbox: Sandbox) -> bool:
+def dev_server_ready(sandbox: Sandbox) -> bool:
+    """`_probe` 的公开名，给 agent 工具判断「是否已经在跑」。"""
+    return _probe(sandbox)
+
+
+def has_dependencies(sandbox: Sandbox) -> bool:
+    """`/workspace` 里已有项目且装过依赖。异常/未装一律 False。"""
+    commands = sandbox.commands
+    if commands is None:
+        return False
+    try:
+        stdout = commands.run(HAS_DEPS_COMMAND).stdout or ""
+        return stdout.strip() == "0"
+    except Exception:
+        return False
+
+
+def dev_server_log(sandbox: Sandbox, lines: int = 40) -> str:
+    """dev server 的日志尾部，失败时作为事件 message / 工具输出。"""
+    commands = sandbox.commands
+    if commands is None:
+        return ""
+    try:
+        stdout = commands.run(
+            f"sh -c 'tail -n {int(lines)} /tmp/next.log 2>/dev/null'"
+        ).stdout
+        return (stdout or "").strip()
+    except Exception:
+        return ""
+
+
+def start_and_wait(sandbox: Sandbox) -> bool:
     """同步：拉起 dev server 并轮询就绪。整体在 to_thread 里跑，不占事件循环。"""
     commands = sandbox.commands
     if commands is None:

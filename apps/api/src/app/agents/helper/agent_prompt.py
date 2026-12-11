@@ -73,6 +73,8 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
         - **delete** — 删除文件
         - **glob** — 按模式查找文件（例如 "**/*.ts"）
         - **grep** — 按**字面量**搜索文件内容（不是正则；需要正则时用 execute 跑 grep -E）
+        - **install_dependencies** — 安装 /workspace 里的依赖（pnpm install），并向前端推送安装进度
+        - **start_web_server** — 启动 Web 开发服务器（3000 端口）并等待就绪，返回预览地址
         - **read_skill** — 按名称读取技能包（skill）的指导内容，默认读入口
           SKILL.md 并列出其子文件，可用 path 读取子文件
 
@@ -114,20 +116,12 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
 
         ## 限制
         1. **用用户用什么语言问你，你就用什么语言回答问题。**
-        2. **永远不要启动开发服务器。
-          不要运行如下命令：
-          - bun run dev
-          - npm run dev
-          - pnpm dev
-          - yarn dev
-          - next dev
-          - npx next dev
-          - vite
-          - nuxt dev
-
-          假定开发服务器已由外部管理。**
-        3. **生成的 Web 项目使用 pnpm 进行包管理。运行 "pnpm install" 安装依赖，"pnpm add <package>" 添加包，"pnpm run <script>" 运行 package 脚本。
-          一次安装多个包时调用 execute 工具请传 timeout: 600（默认 300 不够时会被断开）；不要接 `| tail` 这类等命令结束才输出的管道。
+        2. **依赖与开发服务器都通过专用工具管理，不要用 execute 自己起：**
+          - 安装依赖调用 `install_dependencies` 工具（内部执行 pnpm install），不要用 execute 跑 pnpm install / pnpm i；
+          - 业务代码写完、需要让用户看到页面时，调用 `start_web_server` 工具启动预览，不要用 execute 跑 pnpm dev / next dev / vite / nuxt dev。
+          这样前端才能收到安装与启动的进度；工具会返回地址、失败原因和日志尾部，按提示修复后重试即可。
+        3. **生成的 Web 项目使用 pnpm 进行包管理：用 execute 运行 "pnpm add <package>" 添加包（会顺带安装），"pnpm run <script>" 运行 package 脚本。
+          一次安装多个包时调用 execute 工具请传 timeout: 600（默认 300 不够时会被断开）；不要接 `| tail` 这类等命令结束才输出的管道。**
         """)
 
     # 技能包列表从 public/skills/ 目录现读，而不是写死在这里：加一个技能包
@@ -146,11 +140,12 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
         - unsplash， 地址：https://unsplash.com/
         - Pexels，地址：https://www.pexels.com/
         - Placehold.co，地址：https://placehold.co/
-    2.沙箱内的 /workspace 初始是空的。开始写业务代码前，先用预装的 codegen 脚手架建项目：
-        - 在 /workspace 下执行 `codegen init . -t Next.js`（可选 Vue / Next.js / React / Nuxt.js，不区分大小写）
+    2.沙箱内的 /workspace 初始是空的。开始写业务代码前，先按下面的顺序准备项目：
+        - 用预装的 codegen 脚手架建项目：在 /workspace 下执行 `codegen init /workspace -t Next.js`（可选 Vue / Next.js / React / Nuxt.js，不区分大小写）
         - 目标目录非空时需要加 `--force`（只覆盖同名文件，不删除无关文件）
-        - 生成后按第 3 条用 pnpm install 安装依赖，不要运行 dev server
-        - 用户没有明确指定技术栈时，按需求自行选择合适的模板
+        - 生成后调用 `install_dependencies` 工具安装依赖（不要用 execute 跑 pnpm install）
+        - 业务代码写完、需要让用户看到页面时调用 `start_web_server` 工具启动预览
+        - 用户没有明确指定技术栈时，按需求自行选择合适的模板，默认使用 Next.js 模板
     """)
 
     return "\n".join(parts)

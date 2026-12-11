@@ -20,12 +20,17 @@ from dataclasses import dataclass
 from pydantic import BaseModel
 
 from app.api.ws.core import hub
-from app.api.ws.schemas import ProjectUpdateParams, ServerStatusChangedParams
+from app.api.ws.schemas import (
+    ProjectUpdateParams,
+    ServerStatusChangedParams,
+    SetupStatusChangedParams,
+)
 
 # ── 事件名常量 ────────────────────────────────────────────────────────────
 # 调用点引用这些常量而不是字面量：拼错当场 AttributeError，不是"推送静默丢了"。
 SERVER_STATUS_CHANGED = "web.server_status_changed"
 PROJECT_UPDATE = "web.project_update"
+SETUP_STATUS_CHANGED = "web.setup_status_changed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,4 +87,9 @@ _register(
     PROJECT_UPDATE,
     "建会话后异步生成的标题/描述，已落库",
     ProjectUpdateParams,
+)
+_register(
+    SETUP_STATUS_CHANGED,
+    "agent 准备环境的进度：stage=dependencies 是安装依赖，stage=server 是启动 dev server",
+    SetupStatusChangedParams,
 )

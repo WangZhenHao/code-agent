@@ -4,9 +4,11 @@
 
   - dev server 已经在跑时不能重启（重启等于白等一次编译）；
   - 只有探测到 200 才算 running，超时是 failed——不能因为命令跑完了就报成功；
-  - 无论成败都要写库并推一条，否则前端永远等不到地址。
+  - 无论成败都要写库并推一条，否则前端永远等不到地址；
+  - 项目还没建好（没有 package.json / node_modules）时保持 idle，不落 failed。
 
 `_ensure` 直接 await，不经过 `start_preview`：后者只是 create_task 的壳。
+依赖检查默认 patch 成 True（模拟 agent 已经装过依赖），单个用例里再改。
 
 `_current_preview` 必须在 setUp 里 patch 掉——它直连 SessionLocal，CI 没有数据库，
 不 patch 的话 `_probe` 成功路径会去连库，异常被 `_ensure` 吞掉后测试静默断言失败。
@@ -37,6 +39,7 @@ class PreviewTestCase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(preview, "persist_preview", self._persist),
             mock.patch.object(preview, "_publish", self._publish),
             mock.patch.object(preview, "_current_preview", self._current),
+            mock.patch.object(preview, "has_dependencies", return_value=True),
             mock.patch.object(
                 preview, "sandbox_url", lambda s: "http://abc.localtest.me/"
             ),
@@ -49,7 +52,7 @@ class PreviewTestCase(unittest.IsolatedAsyncioTestCase):
         # 同一会话第二次发消息的常态：dev server 还在，直接 running。
         with (
             mock.patch.object(preview, "_probe", return_value=True),
-            mock.patch.object(preview, "_start_and_wait") as start,
+            mock.patch.object(preview, "start_and_wait") as start,
         ):
             await preview._ensure(SID, self.sandbox)
 
@@ -61,6 +64,20 @@ class PreviewTestCase(unittest.IsolatedAsyncioTestCase):
         self._publish.assert_called_once_with(
             SID, PreviewStatus.running, "http://abc.localtest.me/"
         )
+
+    async def test_no_dependencies_stays_idle(self):
+        # 项目还没建 / 依赖还没装：agent 会自己调工具，后台探测不许落 failed。
+        with (
+            mock.patch.object(preview, "has_dependencies", return_value=False),
+            mock.patch.object(preview, "_probe") as probe,
+            mock.patch.object(preview, "start_and_wait") as start,
+        ):
+            await preview._ensure(SID, self.sandbox)
+
+        probe.assert_not_called()
+        start.assert_not_called()
+        self._persist.assert_not_awaited()
+        self._publish.assert_not_called()
 
     async def test_already_pushed_does_not_write_again(self):
         # 库里已经是同一 URL 的 running：状态没变，前端拿到过，重写会白闪一下。
@@ -77,7 +94,7 @@ class PreviewTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_not_running_goes_building_then_running(self):
         with (
             mock.patch.object(preview, "_probe", return_value=False),
-            mock.patch.object(preview, "_start_and_wait", return_value=True),
+            mock.patch.object(preview, "start_and_wait", return_value=True),
         ):
             await preview._ensure(SID, self.sandbox)
 
@@ -92,7 +109,7 @@ class PreviewTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_is_failed_and_still_publishes(self):
         with (
             mock.patch.object(preview, "_probe", return_value=False),
-            mock.patch.object(preview, "_start_and_wait", return_value=False),
+            mock.patch.object(preview, "start_and_wait", return_value=False),
         ):
             await preview._ensure(SID, self.sandbox)
 
@@ -109,7 +126,7 @@ class PreviewTestCase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(preview, "_probe", probe),
             mock.patch.object(preview, "_PROBE_INTERVAL", 0),
         ):
-            self.assertTrue(preview._start_and_wait(self.sandbox))
+            self.assertTrue(preview.start_and_wait(self.sandbox))
 
         self.sandbox.commands.run.assert_called_once_with(preview.PREVIEW_COMMAND)
         self.assertEqual(probe.call_count, 2)
@@ -120,7 +137,7 @@ class PreviewTestCase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(preview, "_PROBE_INTERVAL", 0),
             mock.patch.object(preview, "_PROBE_ATTEMPTS", 3),
         ):
-            self.assertFalse(preview._start_and_wait(self.sandbox))
+            self.assertFalse(preview.start_and_wait(self.sandbox))
 
     def test_probe_treats_errors_as_not_ready(self):
         self.sandbox.commands.run.side_effect = RuntimeError("pod gone")

@@ -23,6 +23,7 @@ from app.agents.helper.tool_recorder import ToolRecorder
 from app.agents.llm import get_model
 from app.agents.node.state import State
 from app.agents.tools._common import WORKSPACE
+from app.agents.tools.dev_server import build_dev_server_tools
 from app.agents.tools.skill import build_read_skill_tool
 from app.api.sandbox.client.sandbox import get_sandbox_for_id
 
@@ -84,7 +85,13 @@ async def code_agent(state: State, config: RunnableConfig):
         # deepagents 的 ls / read_file / write_file / edit_file / delete / glob /
         # grep / execute 由 backend 提供，是**追加**到内置工具集上的，不在这里重复；
         # read_skill 读主机上的技能包，与沙箱无关，仍作为额外工具挂进来。
-        tools=[build_read_skill_tool()],
+        # install_dependencies / start_web_server 是专用工具：装依赖与起 dev server
+        # 都要往前端推 WS 进度事件，用 execute 跑的话后端无法可靠归因（见
+        # tools/dev_server.py 的模块注释）。
+        tools=[
+            build_read_skill_tool(),
+            *build_dev_server_tools(session_id, sandbox),
+        ],
         system_prompt=system_prompt,
         backend=backend,
         # ToolRecorder 必须在工具执行链上：结果落 tool_calls 表，SSE 只推

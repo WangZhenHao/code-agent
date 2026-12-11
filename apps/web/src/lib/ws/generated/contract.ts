@@ -1,7 +1,7 @@
 // 由 apps/api/scripts/gen_ws_contract.py 生成，不要手改。
 // 重新生成：make gen-ws（改了 ws/core/events.py 或 @rpc_method 的模型之后）。
 
-export type WsPushEvent = "web.server_status_changed" | "web.project_update"
+export type WsPushEvent = "web.server_status_changed" | "web.project_update" | "web.setup_status_changed"
 
 export interface WsPushParams {
   "web.server_status_changed": {
@@ -15,11 +15,17 @@ export interface WsPushParams {
     title: string
     description: string
   }
+  "web.setup_status_changed": {
+    stage: "dependencies" | "server"
+    status: "running" | "success" | "failed"
+    message: string | null
+  }
 }
 
 export const WS_PUSH_EVENTS: readonly WsPushEvent[] = [
   "web.server_status_changed",
   "web.project_update",
+  "web.setup_status_changed",
 ]
 
 export type WsRequestMethod = "file.read" | "file.stat" | "web.preview_heartbeat" | "web.preview_status" | "web.sandbox_status"

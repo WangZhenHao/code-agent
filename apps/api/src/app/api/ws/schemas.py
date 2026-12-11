@@ -98,6 +98,20 @@ class ProjectUpdateParams(BaseModel):
     description: str
 
 
+class SetupStatusChangedParams(BaseModel):
+    """``web.setup_status_changed`` 的 params：agent 装依赖 / 起 dev server 的进度。
+
+    两件事共用一条事件，靠 ``stage`` 区分：前端只需订阅一次，新增阶段（比如构建）
+    也只是多一个枚举值。这是**过程**状态，不落库；预览是否可用仍由
+    ``web.server_status_changed`` 的 ``preview.status`` 表达。
+    """
+
+    stage: Literal["dependencies", "server"]
+    status: Literal["running", "success", "failed"]
+    # 失败时的日志摘要（dev server 的 /tmp/next.log 尾部等）；成功时可为空。
+    message: str | None = None
+
+
 def dumps(envelope: dict[str, Any]) -> str:
     """统一序列化。ensure_ascii=False 让中文原样发出（省带宽、日志可读）；
     紧凑分隔符让一帧尽量短——WS 每帧都过一遍网络。"""
