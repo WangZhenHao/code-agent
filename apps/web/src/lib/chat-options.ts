@@ -26,8 +26,8 @@ export type ModelOption = {
 
 export const MODELS: ModelOption[] = [
   {
-    id: "deepseek-v4-flash",
-    label: "DeepSeek V4 Flash",
+    id: "deepseek-v4.1-flash",
+    label: "DeepSeek V4.1 Flash",
     vendor: "DeepSeek",
     description: "响应快，适合日常开发",
   },
