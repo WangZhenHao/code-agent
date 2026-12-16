@@ -122,5 +122,64 @@ class ADedupeUsageTest(unittest.IsolatedAsyncioTestCase):
         )
 
 
+def _tool_chunk(
+    name: str, args: str, call_id: str, index: int = 0
+) -> ChatGenerationChunk:
+    return ChatGenerationChunk(
+        message=AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "type": "tool_call_chunk",
+                    "id": call_id,
+                    "name": name,
+                    "args": args,
+                    "index": index,
+                }
+            ],
+        )
+    )
+
+
+class ToolCallNormalizeTest(unittest.TestCase):
+    """空字符串 name/id 必须归一成 None。
+
+    网关给 deepseek-v4.1-flash 的后续分块回传 `"name": ""` / `"id": ""`，
+    LangChain 的 v3 内容块合并只跳过 None，空串会覆盖首帧读到的真实名字，
+    工具调用落到 state 里就没有名字（ToolNode 报 ` is not a valid tool`）。
+    """
+
+    def _final(self, *chunks: ChatGenerationChunk):
+        result = generate_from_stream(_dedupe_usage(iter(chunks)))
+        return result.generations[0].message
+
+    def test_empty_name_and_id_do_not_overwrite_first_frame(self) -> None:
+        msg = self._final(
+            _tool_chunk("read_skill", "", "call_1"),
+            _tool_chunk("", '{"name":', ""),
+            _tool_chunk("", ' "SKILL.md"}', ""),
+        )
+
+        self.assertEqual(
+            msg.tool_calls,
+            [
+                {
+                    "name": "read_skill",
+                    "args": {"name": "SKILL.md"},
+                    "id": "call_1",
+                    "type": "tool_call",
+                }
+            ],
+        )
+
+    def test_normalize_mutates_chunk_in_place(self) -> None:
+        chunk = _tool_chunk("", "{}", "")
+
+        self.assertIsNone(
+            _dedupe_usage(iter([chunk])).__next__().message.tool_call_chunks[0]["name"]
+        )  # noqa: E501
+        self.assertIsNone(chunk.message.tool_call_chunks[0]["id"])  # type: ignore[union-attr]
+
+
 if __name__ == "__main__":
     unittest.main()
