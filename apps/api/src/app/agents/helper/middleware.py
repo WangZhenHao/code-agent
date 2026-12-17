@@ -8,12 +8,79 @@
 它的第一个使用者。
 """
 
-from langchain.agents.middleware import SummarizationMiddleware
-from langchain.messages import trim_messages
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    ModelRequest,
+    SummarizationMiddleware,
+)
+from langchain.messages import HumanMessage, trim_messages
 
 # 裁剪结果为空时的兜底条数：宁可给摘要模型一段没有开头边界的原始消息，也不能
 # 让它两手空空。
 _TRIM_FALLBACK_COUNT = 15
+
+# 用户消息末尾追加的语言提醒：只有这一条，不按语言拆分。实测 deepseek-v4.1-flash
+# 绑上工具后，单靠 system prompt 里的语言要求会随机输出英文过渡语（中文提示词 +
+# 绑定工具时约一半概率）；把“与用户提问同语言”的要求贴到用户消息末尾后，中文、
+# 日文、法文等提问下都稳定跟随用户语言。提醒本身只说“与用户提问相同的语言”，
+# 因此不需要为每种语言写一份文案。
+_LANGUAGE_REMINDER = (
+    "\n\n（回复规则：请全程使用与用户提问相同的语言书写所有面向用户的文字，"
+    "包括每次工具调用前的说明文字；不要切换到其他语言。）"
+)
+
+
+class LanguageReminder(AgentMiddleware):
+    """在调用模型前给最后一条用户消息追加语言提醒。
+
+    只改本次请求中的消息副本（`request.override(messages=...)`），不动 graph
+    state——state 里的用户消息原样落库/展示，前端看不到这段提醒。
+    """
+
+    @staticmethod
+    def _inject(request: ModelRequest[Any]) -> ModelRequest[Any]:
+        messages = request.messages
+        for i in range(len(messages) - 1, -1, -1):
+            message = messages[i]
+            if not isinstance(message, HumanMessage):
+                continue
+            reminder = _LANGUAGE_REMINDER
+            content = message.content
+            if isinstance(content, str):
+                if reminder.strip() in content:
+                    return request
+                new_content: Any = content + reminder
+            elif isinstance(content, list):
+                if any(
+                    isinstance(b, dict) and reminder.strip() in str(b.get("text"))
+                    for b in content
+                ):
+                    return request
+                new_content = [*content, {"type": "text", "text": reminder}]
+            else:
+                return request
+            updated = message.model_copy(update={"content": new_content})
+            new_messages = [*messages]
+            new_messages[i] = updated
+            return request.override(messages=new_messages)
+        return request
+
+    def wrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Any],
+    ) -> Any:
+        return handler(self._inject(request))
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[Any]],
+    ) -> Any:
+        return await handler(self._inject(request))
 
 
 class TrackingSummarization(SummarizationMiddleware):

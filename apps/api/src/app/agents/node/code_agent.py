@@ -12,7 +12,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from app.agents.helper.abort_agent import abort_update, run_agent_with_abort
 from app.agents.helper.agent_prompt import generate_system_prompt
-from app.agents.helper.middleware import TrackingSummarization
+from app.agents.helper.middleware import LanguageReminder, TrackingSummarization
 from app.agents.helper.tool_recorder import ToolRecorder
 from app.agents.llm import get_model
 from app.agents.node.state import State
@@ -76,7 +76,12 @@ async def code_agent(state: State, config: RunnableConfig):
         system_prompt=system_prompt,
         # ToolRecorder 必须在工具执行链上：结果落 tool_calls 表，SSE 只推
         # tool_call_id，前端按 id 查询（见 helper/tool_recorder.py）。
-        middleware=[context_editing, summarization, ToolRecorder(session_id)],
+        middleware=[
+            context_editing,
+            summarization,
+            LanguageReminder(),
+            ToolRecorder(session_id),
+        ],
     )
 
     input = state["input"]
