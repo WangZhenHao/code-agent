@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from fastapi import HTTPException
 
-from app.agents.helper.ask_user import register_question
 from app.api.agent import service
 from app.api.agent.schemas import AnswerRequest
 
@@ -20,9 +20,12 @@ class _FakeSession:
 
 
 class AgentAnswerTestCase(unittest.IsolatedAsyncioTestCase):
-    async def test_unknown_question_returns_404(self):
+    async def test_no_pending_question_returns_404(self):
         session = _FakeSession("s1")
-        with self.assertRaises(HTTPException) as ctx:
+        with (
+            mock.patch.object(service, "_pending_interrupt", return_value=None),
+            self.assertRaises(HTTPException) as ctx,
+        ):
             await service.agent_answer(
                 session_id="s1",
                 user_id=1,
@@ -31,30 +34,43 @@ class AgentAnswerTestCase(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(ctx.exception.status_code, 404)
 
-    async def test_answer_resolves_pending_question(self):
-        pending = register_question("s1", "q", ["a", "b"], True)
+    async def test_answer_resumes_interrupted_graph(self):
+        pending = {
+            "question_id": "call_1",
+            "question": "q",
+            "options": ["a", "b"],
+            "allow_free_text": True,
+        }
+        thread = mock.Mock()
+        thread.resume_run = mock.AsyncMock(return_value="run-1")
         session = _FakeSession("s1")
-        result = await service.agent_answer(
-            session_id="s1",
-            user_id=1,
-            req=AnswerRequest(question_id=pending.question_id, answer="a"),
-            session=session,
-        )
-        self.assertEqual(result, {"answered": True})
-        self.assertEqual(await pending.future, "a")
+        with (
+            mock.patch.object(service, "_pending_interrupt", return_value=pending),
+            mock.patch.object(service, "get_session", return_value=thread),
+        ):
+            result = await service.agent_answer(
+                session_id="s1",
+                user_id=1,
+                req=AnswerRequest(question_id="call_1", answer="a"),
+                session=session,
+            )
+        thread.resume_run.assert_awaited_once_with("a")
+        self.assertEqual(result, {"answered": True, "run_id": "run-1"})
 
-    async def test_question_of_other_session_is_404(self):
-        pending = register_question("other", "q", ["a"], True)
+    async def test_stale_question_id_is_409(self):
+        pending = {"question_id": "call_1", "question": "q", "options": []}
         session = _FakeSession("s1")
-        with self.assertRaises(HTTPException) as ctx:
+        with (
+            mock.patch.object(service, "_pending_interrupt", return_value=pending),
+            self.assertRaises(HTTPException) as ctx,
+        ):
             await service.agent_answer(
                 session_id="s1",
                 user_id=1,
-                req=AnswerRequest(question_id=pending.question_id, answer="a"),
+                req=AnswerRequest(question_id="other", answer="a"),
                 session=session,
             )
-        self.assertEqual(ctx.exception.status_code, 404)
-        pending.future.cancel()
+        self.assertEqual(ctx.exception.status_code, 409)
 
 
 class AgentPlanStatusTestCase(unittest.IsolatedAsyncioTestCase):

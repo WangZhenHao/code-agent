@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from typing import Annotated, Any
 
 from langchain_core.tools import BaseTool, InjectedToolCallId, tool
+from langgraph.types import interrupt
 
-from app.agents.helper.ask_user import discard_question, register_question
 from app.agents.tools._common import SandboxLike
 from app.agents.tools.write_file import write_file
 from app.db.ids import new_id
@@ -24,7 +25,8 @@ logger = logging.getLogger(__name__)
 
 ASK_USER_DESCRIPTION = """向用户提问，请用户对会实质影响方案的决策做选择。
 
-调用后本轮会暂停，前端弹出问题卡片；用户选择后把答案作为本工具的返回值交还给你。
+调用后本轮会通过 LangGraph interrupt 挂起（状态存进 checkpointer），前端弹出问题卡片；
+用户通过 `/agents/{id}/answer` 回答后以 Command(resume=...) 恢复，答案作为本工具返回值交还给你。
 只有确实存在歧义、且不同选择会导致不同方案时才调用；能从代码库推断的不要问。
 
 参数：
@@ -63,34 +65,32 @@ def _emit_custom(session_id: str, name: str, payload: dict[str, Any]) -> None:
 
 
 def build_ask_user_tool(session_id: str) -> BaseTool:
-    """构造绑定到该会话的 ask_user 工具。"""
+    """构造绑定到该会话的 ask_user 工具。
+
+    挂起用 LangGraph 原生 `interrupt()`：图会停在这个工具调用处，checkpoint 里
+    保留完整状态；`POST /agents/{id}/answer` 用 `Command(resume=answer)` 恢复后
+    本工具重新执行，`interrupt()` 直接返回用户的答案（模型不会被重新调用）。
+
+    恢复时工具函数会从头再执行一遍，所以 question_id 必须**确定**（取
+    tool_call_id），前端按 id 去重；事件重复推送无害。
+    """
 
     @tool("ask_user", description=ASK_USER_DESCRIPTION)
     async def _ask_user(
+        tool_call_id: Annotated[str, InjectedToolCallId],
         question: str,
         options: list[str],
         allow_free_text: bool = True,
     ) -> str:
-        pending = register_question(
-            session_id=session_id,
-            question=question,
-            options=options,
-            allow_free_text=allow_free_text,
-        )
-        _emit_custom(
-            session_id,
-            "ask_user",
-            {
-                "question_id": pending.question_id,
-                "question": question,
-                "options": options,
-                "allow_free_text": allow_free_text,
-            },
-        )
-        try:
-            answer = await pending.future
-        finally:
-            discard_question(pending.question_id)
+        question_id = tool_call_id or uuid.uuid4().hex[:12]
+        payload = {
+            "question_id": question_id,
+            "question": question,
+            "options": options,
+            "allow_free_text": allow_free_text,
+        }
+        _emit_custom(session_id, "ask_user", payload)
+        answer = interrupt(payload)
         return f"用户的选择：{answer}"
 
     return _ask_user

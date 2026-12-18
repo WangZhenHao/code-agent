@@ -144,3 +144,20 @@ class PlanStatusRequest(BaseModel):
     status: str = Field(
         description="目标状态：executed 或 discarded", examples=["executed"]
     )
+
+
+class PendingQuestionResponse(BaseModel):
+    """planAgent 当前挂起等待用户回答的问题。"""
+
+    question_id: str
+    question: str
+    options: list[str] = Field(default_factory=list)
+    allow_free_text: bool = True
+
+
+class QuestionResponse(BaseModel):
+    """`GET /agents/{session_id}/question` 的响应。"""
+
+    question: PendingQuestionResponse | None = Field(
+        default=None, description="当前待回答的问题；没有时为 null"
+    )

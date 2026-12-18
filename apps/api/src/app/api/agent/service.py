@@ -19,7 +19,6 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.helper.ask_user import get_question, resolve_question
 from app.agents.node.state import State
 from app.agents.threading.thread_session import get_session
 from app.api.agent.schemas import (
@@ -258,21 +257,46 @@ async def agent_abort(
     return {"aborted": await get_session(session_id).cancel()}
 
 
+async def _pending_interrupt(session_id: str) -> dict | None:
+    """从 checkpoint 里读当前挂起的 interrupt payload（planAgent 的 ask_user）。"""
+    # 延迟导入：graphs 会经 node 导入 helper 等，和 service 有潜在循环。
+    from app.agents.graphs import get_graph
+
+    graph = await get_graph()
+    snapshot = await graph.aget_state({"configurable": {"thread_id": session_id}})
+    for item in snapshot.interrupts:
+        if isinstance(item.value, dict):
+            return item.value
+    return None
+
+
+async def agent_question(
+    session_id: str,
+    user_id: int,
+    session: AsyncSession,
+) -> dict:
+    """取当前待回答的问题（刷新页面后恢复提问卡片用），没有则返回 null。"""
+    await _require_owned_session(session, session_id, user_id)
+    return {"question": await _pending_interrupt(session_id)}
+
+
 async def agent_answer(
     session_id: str,
     user_id: int,
     req: AnswerRequest,
     session: AsyncSession,
 ) -> dict:
-    """回答 planAgent 挂起的一个问题，恢复同一轮 run 继续执行。"""
+    """回答 planAgent 挂起的问题：以 Command(resume=answer) 恢复被中断的图。"""
     await _require_owned_session(session, session_id, user_id)
 
-    pending = get_question(req.question_id)
-    if pending is None or pending.session_id != session_id:
-        raise HTTPException(status_code=404, detail="问题不存在或已过期")
-    if resolve_question(req.question_id, req.answer) is None:
-        raise HTTPException(status_code=409, detail="问题已被回答")
-    return {"answered": True}
+    pending = await _pending_interrupt(session_id)
+    if pending is None:
+        raise HTTPException(status_code=404, detail="没有待回答的问题")
+    if pending.get("question_id") != req.question_id:
+        raise HTTPException(status_code=409, detail="问题已过期，请刷新后重试")
+
+    run_id = await get_session(session_id).resume_run(req.answer)
+    return {"answered": True, "run_id": run_id}
 
 
 def _plan_response(plan: Plan) -> PlanResponse:

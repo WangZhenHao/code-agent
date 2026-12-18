@@ -31,6 +31,7 @@ import type {
   HTTPValidationError,
   PlanResponse,
   PlanStatusRequest,
+  QuestionResponse,
   SubscribeParams,
   ThreadStateResponse,
   ToolCallResponse
@@ -485,6 +486,99 @@ export const useThreadAbortAgentsSessionIdAbortPost = <TError = ErrorType<HTTPVa
       return useMutation(getThreadAbortAgentsSessionIdAbortPostMutationOptions(options), queryClient);
     }
     /**
+ * 取当前挂起的提问（刷新页面后恢复提问卡片）。
+ * @summary Thread Question
+ */
+export const threadQuestionAgentsSessionIdQuestionGet = (
+    sessionId: string,
+ options?: SecondParameter<typeof customInstance>,signal?: AbortSignal
+) => {
+
+
+      return customInstance<QuestionResponse>(
+      {url: `/agents/${sessionId}/question`, method: 'GET', signal
+    },
+      options);
+    }
+
+
+
+
+export const getThreadQuestionAgentsSessionIdQuestionGetQueryKey = (sessionId: string,) => {
+    return [
+    `/agents/${sessionId}/question`
+    ] as const;
+    }
+
+
+export const getThreadQuestionAgentsSessionIdQuestionGetQueryOptions = <TData = Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>, TError = ErrorType<HTTPValidationError>>(sessionId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getThreadQuestionAgentsSessionIdQuestionGetQueryKey(sessionId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>> = ({ signal }) => threadQuestionAgentsSessionIdQuestionGet(sessionId, requestOptions, signal);
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: sessionId !== null && sessionId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type ThreadQuestionAgentsSessionIdQuestionGetQueryResult = NonNullable<Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>>
+export type ThreadQuestionAgentsSessionIdQuestionGetQueryError = ErrorType<HTTPValidationError>
+
+
+export function useThreadQuestionAgentsSessionIdQuestionGet<TData = Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>, TError = ErrorType<HTTPValidationError>>(
+ sessionId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>,
+          TError,
+          Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useThreadQuestionAgentsSessionIdQuestionGet<TData = Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>, TError = ErrorType<HTTPValidationError>>(
+ sessionId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>,
+          TError,
+          Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useThreadQuestionAgentsSessionIdQuestionGet<TData = Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>, TError = ErrorType<HTTPValidationError>>(
+ sessionId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Thread Question
+ */
+
+export function useThreadQuestionAgentsSessionIdQuestionGet<TData = Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>, TError = ErrorType<HTTPValidationError>>(
+ sessionId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof threadQuestionAgentsSessionIdQuestionGet>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getThreadQuestionAgentsSessionIdQuestionGetQueryOptions(sessionId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+/**
  * 回答 planAgent 通过 ask_user 提出的问题，恢复挂起的那一轮 run。
  * @summary Thread Answer
  */

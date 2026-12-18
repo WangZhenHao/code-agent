@@ -1,10 +1,15 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 
 import { useExtension, useStreamContext } from "@langchain/react"
+import { useQueryClient } from "@tanstack/react-query"
 
-import { useThreadAnswerAgentsSessionIdAnswerPost } from "@/api/generated/agent/agent"
+import {
+  getThreadQuestionAgentsSessionIdQuestionGetQueryKey,
+  useThreadAnswerAgentsSessionIdAnswerPost,
+  useThreadQuestionAgentsSessionIdQuestionGet,
+} from "@/api/generated/agent/agent"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 
@@ -17,33 +22,58 @@ type AskUserExtension = {
 }
 
 /**
- * planAgent 的提问卡片：本轮 run 在 ask_user 工具里挂起，用户点选项或输入答案后
- * 调 `/agents/{id}/answer` 恢复同一轮。只在有 run 在跑时显示，run 结束后自动消失。
+ * planAgent 的提问卡片。
+ *
+ * 提问通过 LangGraph `interrupt()` 挂起在 checkpoint 里，所以卡片状态以
+ * `GET /agents/{id}/question` 为准（刷新后也能恢复）；`custom:ask_user` 事件
+ * 只用来触发一次 refetch。用户选择后调 `/agents/{id}/answer`，后端以
+ * `Command(resume=answer)` 恢复被中断的图，同一轮继续输出。
  */
 export const AskUserCard = ({ sessionId }: { sessionId: string }) => {
   const stream = useStreamContext()
-  const ask = useExtension<AskUserExtension>(stream, "ask_user")
+  const queryClient = useQueryClient()
+  const askEvent = useExtension<AskUserExtension>(stream, "ask_user")
+  const questionQuery = useThreadQuestionAgentsSessionIdQuestionGet(sessionId, {
+    query: { staleTime: 0, refetchOnMount: "always" },
+  })
   const answerMutation = useThreadAnswerAgentsSessionIdAnswerPost()
   const [answered, setAnswered] = useState<Record<string, string>>({})
   const [freeText, setFreeText] = useState("")
 
-  if (!ask || answered[ask.question_id] || !stream.isLoading) return null
+  const queryKey =
+    getThreadQuestionAgentsSessionIdQuestionGetQueryKey(sessionId)
+
+  // 新问题到达 / 图恢复后都可能改变挂起状态，事件到了就拉一次最新问题。
+  useEffect(() => {
+    if (!askEvent?.question_id) return
+    void queryClient.invalidateQueries({ queryKey })
+  }, [askEvent?.question_id, queryClient, queryKey])
+
+  const pending = questionQuery.data?.question ?? null
+  if (!pending || answered[pending.question_id]) return null
 
   const submitAnswer = (answer: string) => {
     const text = answer.trim()
     if (!text) return
-    setAnswered((prev) => ({ ...prev, [ask.question_id]: text }))
-    answerMutation.mutate({
-      sessionId,
-      data: { question_id: ask.question_id, answer: text },
-    })
+    setAnswered((prev) => ({ ...prev, [pending.question_id]: text }))
+    answerMutation.mutate(
+      {
+        sessionId,
+        data: { question_id: pending.question_id, answer: text },
+      },
+      {
+        onSettled: () => {
+          void queryClient.invalidateQueries({ queryKey })
+        },
+      }
+    )
   }
 
   return (
     <div className="mt-3 rounded-lg border bg-card p-3">
-      <p className="text-sm font-medium">{ask.question}</p>
+      <p className="text-sm font-medium">{pending.question}</p>
       <div className="mt-2 flex flex-col gap-1.5">
-        {ask.options.map((option) => (
+        {(pending.options ?? []).map((option) => (
           <Button
             key={option}
             variant="outline"
@@ -56,7 +86,7 @@ export const AskUserCard = ({ sessionId }: { sessionId: string }) => {
           </Button>
         ))}
       </div>
-      {ask.allow_free_text ? (
+      {pending.allow_free_text ? (
         <div className="mt-2 flex gap-1.5">
           <Input
             value={freeText}

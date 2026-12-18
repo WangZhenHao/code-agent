@@ -20,6 +20,7 @@ from app.api.agent.schemas import (
     CommandResponse,
     PlanResponse,
     PlanStatusRequest,
+    QuestionResponse,
     SubscribeParams,
     ThreadStateResponse,
     ToolCallResponse,
@@ -30,6 +31,7 @@ from app.api.agent.service import (
     agent_command,
     agent_plan_status,
     agent_plans,
+    agent_question,
     agent_stream_events,
     agent_thread_state,
     agent_tool_call,
@@ -149,6 +151,16 @@ async def thread_abort(
     周期正常。
     """
     return await agent_abort(session_id=session_id, user_id=user.id, session=session)
+
+
+@router.get("/{session_id}/question", response_model=QuestionResponse)
+async def thread_question(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """取当前挂起的提问（刷新页面后恢复提问卡片）。"""
+    return await agent_question(session_id=session_id, user_id=user.id, session=session)
 
 
 @router.post("/{session_id}/answer")

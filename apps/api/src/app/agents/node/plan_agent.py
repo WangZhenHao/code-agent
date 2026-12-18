@@ -15,6 +15,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import ClearToolUsesEdit, ContextEditingMiddleware
 from langchain.messages import HumanMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.errors import GraphInterrupt
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from app.agents.helper.abort_agent import abort_update, run_agent_with_abort
@@ -76,6 +77,11 @@ async def plan_agent(state: State, config: RunnableConfig):
         result, aborted = await run_agent_with_abort(
             agent, {"messages": input_messages}, config
         )
+    except GraphInterrupt:
+        # ask_user 工具调 interrupt() 时抛出的控制流异常：必须原样上抛，
+        # 图才会挂起并把状态存进 checkpoint（被下面的 except Exception 吞掉的话，
+        # 会变成一次「中止」，用户回答后也恢复不了）。
+        raise
     except Exception:
         logger.exception("planAgent 执行失败 session_id=%s", session_id)
         return abort_update(state, summarization)
@@ -83,7 +89,20 @@ async def plan_agent(state: State, config: RunnableConfig):
     if aborted:
         return abort_update(state, summarization)
 
-    currentRoundMessages = summarization.current_round_messages(result["messages"])
+    # 恢复（interrupt 后的 Command resume）会重新执行本节点，中间件是新建的实例，
+    # 它没见过挂起前的那段消息（模型带 ask_user 调用的那条 AI 消息、工具结果等）。
+    # 所以除了中间件记下的，还要从 result["messages"] 里补上所有不在输入侧的消息；
+    # 两条来源按首次出现顺序去重合并。
+    input_ids = {m.id for m in input_messages if getattr(m, "id", None)}
+    middleware_messages = summarization.current_round_messages(result["messages"])
+    merged: dict = {m.id: m for m in middleware_messages}
+    for message in result["messages"]:
+        if message.id in input_ids:
+            continue
+        if (message.additional_kwargs or {}).get("lc_source") == "summarization":
+            continue
+        merged.setdefault(message.id, message)
+    currentRoundMessages = list(merged.values())
 
     if summarization.triggered:
         messages_update = [RemoveMessage(id=REMOVE_ALL_MESSAGES), *result["messages"]]

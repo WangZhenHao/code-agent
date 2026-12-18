@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import unittest
 from dataclasses import dataclass
 from unittest import mock
 
-from app.agents.helper.ask_user import register_question, resolve_question
+from langgraph.errors import GraphInterrupt
+
 from app.agents.tools.plan import build_ask_user_tool, build_write_plan_tool
 
 
@@ -77,46 +77,42 @@ class _FakeThreadSession:
 
 
 class AskUserToolTestCase(unittest.IsolatedAsyncioTestCase):
-    async def test_ask_user_pauses_and_returns_answer(self):
+    async def test_ask_user_emits_event_and_interrupts(self):
         thread = _FakeThreadSession()
-        with mock.patch(
-            "app.agents.threading.thread_session.get_session", return_value=thread
+        with (
+            mock.patch(
+                "app.agents.threading.thread_session.get_session",
+                return_value=thread,
+            ),
+            # interrupt() 需要 LangGraph 运行时上下文，单测里用假实现替代
+            mock.patch(
+                "app.agents.tools.plan.interrupt",
+                side_effect=GraphInterrupt(),
+            ) as fake_interrupt,
         ):
             tool = build_ask_user_tool("s1")
-            task = asyncio.create_task(
-                tool.ainvoke(
+            with self.assertRaises(GraphInterrupt):
+                await tool.ainvoke(
                     {
-                        "question": "用哪个框架？",
-                        "options": ["Next.js", "Vue"],
-                        "allow_free_text": True,
+                        "name": "ask_user",
+                        "type": "tool_call",
+                        "id": "call_q1",
+                        "args": {
+                            "question": "用哪个框架？",
+                            "options": ["Next.js", "Vue"],
+                            "allow_free_text": True,
+                        },
                     }
                 )
-            )
-            # 让工具跑到 await future 处，事件已经发出
-            for _ in range(20):
-                if thread.events:
-                    break
-                await asyncio.sleep(0)
-            self.assertTrue(thread.events)
-            payload = thread.events[0]["params"]["data"]["payload"]
-            self.assertEqual(payload["question"], "用哪个框架？")
-            self.assertEqual(payload["options"], ["Next.js", "Vue"])
-            self.assertTrue(payload["allow_free_text"])
 
-            # 模拟用户回答
-            self.assertIsNotNone(resolve_question(payload["question_id"], "Next.js"))
-            result = await asyncio.wait_for(task, timeout=1)
-            self.assertIn("Next.js", str(result))
-
-    async def test_resolving_missing_question_returns_none(self):
-        self.assertIsNone(resolve_question("nope", "x"))
-
-    async def test_registered_question_has_unique_id(self):
-        q1 = register_question("s1", "q", ["a"], True)
-        q2 = register_question("s1", "q", ["a"], True)
-        self.assertNotEqual(q1.question_id, q2.question_id)
-        q1.future.cancel()
-        q2.future.cancel()
+        self.assertTrue(thread.events)
+        payload = thread.events[0]["params"]["data"]["payload"]
+        # question_id 取 tool_call_id：恢复重跑时保持同一个 id，前端据此去重
+        self.assertEqual(payload["question_id"], "call_q1")
+        self.assertEqual(payload["question"], "用哪个框架？")
+        self.assertEqual(payload["options"], ["Next.js", "Vue"])
+        self.assertTrue(payload["allow_free_text"])
+        fake_interrupt.assert_called_once()
 
 
 class WritePlanToolTestCase(unittest.IsolatedAsyncioTestCase):
