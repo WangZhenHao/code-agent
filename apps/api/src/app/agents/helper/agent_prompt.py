@@ -120,8 +120,10 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
           - 安装依赖调用 `install_dependencies` 工具（内部执行 pnpm install），不要用 bash 跑 pnpm install / pnpm i；
           - 业务代码写完、需要让用户看到页面时，调用 `start_web_server` 工具启动预览，不要用 bash 跑 pnpm dev / next dev / vite / nuxt dev。
           这样前端才能收到安装与启动的进度；工具会返回地址、失败原因和日志尾部，按提示修复后重试即可。
+        2. **不需要告诉用户预览地址**， 前端会在工具返回时自动显示预览地址。
         3. **生成的 Web 项目使用 pnpm 进行包管理：用 bash 运行 "pnpm add <package>" 添加包（会顺带安装），"pnpm run <script>" 运行 package 脚本。
           一次安装多个包时调用 bash 工具请传 timeout: 600（默认 300 不够时会被断开）；不要接 `| tail` 这类等命令结束才输出的管道。**
+
         """)
 
     # 技能包列表从 public/skills/ 目录现读，而不是写死在这里：加一个技能包

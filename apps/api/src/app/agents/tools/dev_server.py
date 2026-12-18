@@ -39,6 +39,9 @@ START_DESCRIPTION = """启动 /workspace 里的 Web 开发服务器（监听 300
 不会重复启动。不要用 execute 自己跑 pnpm dev / next dev —— 那样前端收不到启动
 状态，预览也不会被登记。
 
+工具返回前已经探测过页面可访问（HTTP 200），成功结果里会明确写出；看到成功结果
+后不需要再用 bash / curl 重复验证页面。
+
 前置条件：package.json 与 node_modules 都存在（先调用 install_dependencies）。
 启动失败时返回 /tmp/next.log 的日志尾部，按日志修复后重试。"""
 

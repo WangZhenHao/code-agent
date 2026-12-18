@@ -245,6 +245,7 @@ class StartWebServerTestCase(unittest.IsolatedAsyncioTestCase):
         self._ensure.assert_awaited_once_with(SID, self.sandbox)
         self.assertEqual(self._stages(), [("server", "success")])
         self.assertIn(URL, text)
+        self.assertIn("HTTP 200", text)
 
     async def test_success_after_ensure(self):
         self._ensure.return_value = True
@@ -254,6 +255,7 @@ class StartWebServerTestCase(unittest.IsolatedAsyncioTestCase):
         self._ensure.assert_awaited_once_with(SID, self.sandbox)
         self.assertEqual(self._stages(), [("server", "running"), ("server", "success")])
         self.assertIn(URL, text)
+        self.assertIn("HTTP 200", text)
 
     async def test_failure_carries_log_tail(self):
         self._ensure.return_value = False

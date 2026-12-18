@@ -304,7 +304,7 @@ async def start_web_server(session_id: str, sandbox: Sandbox) -> tuple[bool, str
             publish_setup(session_id, "server", "failed", detail)
             return False, f"错误：{detail}"
         publish_setup(session_id, "server", "success")
-        return True, f"开发服务器已在运行：{url}"
+        return True, f"开发服务器已在运行：{url}（已确认页面可访问，HTTP 200）"
 
     if not await asyncio.to_thread(has_dependencies, sandbox):
         return (
@@ -323,7 +323,7 @@ async def start_web_server(session_id: str, sandbox: Sandbox) -> tuple[bool, str
 
     if ready:
         publish_setup(session_id, "server", "success")
-        return True, f"开发服务器已启动：{url}"
+        return True, f"开发服务器已启动：{url}（已确认页面可访问，HTTP 200）"
 
     log = await asyncio.to_thread(dev_server_log, sandbox)
     detail = _tail(log) or "（/tmp/next.log 无内容）"
