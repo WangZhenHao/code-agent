@@ -13,6 +13,7 @@ import { useProjectDetailStore } from "@/store/project-detail"
 const KEEPALIVE_MS = 2 * 60 * 1000
 
 type PreviewSnapshot = WsPushParams["web.server_status_changed"]["preview"]
+type SetupSnapshot = WsPushParams["web.setup_status_changed"]
 
 /**
  * 预览区。`enabled`（后端 `preview_enabled`）且拿到 `url` 时渲染 iframe，
@@ -21,9 +22,11 @@ type PreviewSnapshot = WsPushParams["web.server_status_changed"]["preview"]
 const PreviewFrame = ({
   enabled,
   url,
+  setup,
 }: {
   enabled: boolean
   url?: string | null
+  setup?: SetupSnapshot | null
 }) => {
   if (url && enabled) {
     return (
@@ -33,7 +36,7 @@ const PreviewFrame = ({
     )
   }
 
-  return <PreviewLoading ready={enabled} />
+  return <PreviewLoading ready={enabled} setup={setup} />
 }
 
 /**
@@ -44,6 +47,8 @@ const Preview = () => {
   const { call } = useWs()
   const [previewEnabled, setPreviewEnabled] = useState(false)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  // 安装依赖 / 启动服务的即时进度。不落库，刷新后回落到 web.sandbox_preview_start 快照。
+  const [setup, setSetup] = useState<SetupSnapshot | null>(null)
   // 上一拍心跳还没回来时跳过本轮，避免冷启动/断网时堆请求
   const heartbeatInFlight = useRef(false)
   const { updateField } = useProjectDetailStore()
@@ -61,6 +66,10 @@ const Preview = () => {
     applySnapshot(params.preview)
   })
 
+  useWsEvent("web.setup_status_changed", (params) => {
+    setSetup(params)
+  })
+
   // 标题/描述是建会话之后模型异步生成、落库后才推过来的：create_chat 的响应里
   // 还是空串，所以只能靠这条推送补进 store，header 从 store 读。
   useWsEvent("web.project_update", ({ title, description }) => {
@@ -69,10 +78,12 @@ const Preview = () => {
 
   const refresh = useCallback(async () => {
     try {
-      applySnapshot(await call<PreviewSnapshot>("web.sandbox_status", {}))
+      applySnapshot(
+        await call<PreviewSnapshot>("web.sandbox_preview_start", {})
+      )
     } catch (error) {
       // 首次查询失败不致命：推送到达时仍会补上状态，续期下一拍也会再试
-      console.warn("web.sandbox_status 请求失败", error)
+      console.warn("web.sandbox_preview_start 请求失败", error)
     }
   }, [applySnapshot, call])
 
@@ -106,7 +117,7 @@ const Preview = () => {
     <>
       <div className="flex flex-1 flex-col overflow-hidden rounded-xl border">
         <PreviewOptions onRefresh={() => void refresh()} />
-        <PreviewFrame enabled={previewEnabled} url={previewUrl} />
+        <PreviewFrame enabled={previewEnabled} url={previewUrl} setup={setup} />
       </div>
     </>
   )

@@ -374,7 +374,7 @@ ws.onmessage = (e) => {
 
 ## 方法命名约定
 
-- 自研方法统一 `web.` 前缀 + 下划线：`web.preview_status`、`web.sandbox_status`、
+- 自研方法统一 `web.` 前缀 + 下划线：`web.preview_status`、`web.sandbox_preview_start`、
   `web.preview_heartbeat`、`web.server_status_changed`、`web.project_update`
 - **例外**：`file.read` / `file.stat` 不带前缀，名字沿用 Coze IDE 的线上协议
   （抓包见 `docs/test.md`），前端按原名字调用。别再往 `file.*` 下加新名字，
@@ -392,6 +392,7 @@ ws.onmessage = (e) => {
 | --- | --- | --- |
 | `web.server_status_changed` | 预览状态变化（起沙箱、探测成功/失败） | `{ preview: { status: string preview_url: string \| null preview_enabled: boolean } }` |
 | `web.project_update` | 建会话后异步生成的标题/描述，已落库 | `{ title: string description: string }` |
+| `web.setup_status_changed` | agent 准备环境的进度：stage=dependencies 是安装依赖，stage=server 是启动 dev server | `{ stage: "dependencies" \| "server" status: "running" \| "success" \| "failed" message: string \| null }` |
 <!-- gen:push-events:end -->
 
 `web.project_update` 是建会话的响应发出之后才到的（模型往返要几百毫秒到几秒），
@@ -410,7 +411,7 @@ ws.onmessage = (e) => {
 | `file.stat` | `{ path: string }` | `{ path: string size: number mtime: number ctime: number isDirectory: boolean isFile: boolean isSymbolicLink: boolean permissions: string children: { name: string isDirectory: boolean size: number mtime: number }[] \| null }` |
 | `web.preview_heartbeat` | `Record<string, never>` | `{ session_id: string extended: boolean }` |
 | `web.preview_status` | `Record<string, never>` | `{ status: string preview_url: string \| null preview_enabled: boolean }` |
-| `web.sandbox_status` | `Record<string, never>` | `{ status: string preview_url: string \| null preview_enabled: boolean }` |
+| `web.sandbox_preview_start` | `Record<string, never>` | `{ status: string preview_url: string \| null preview_enabled: boolean }` |
 <!-- gen:rpc-methods:end -->
 - **加新推送事件**：在 `apps/api/src/app/api/ws/core/events.py` 登记（params 用
   `ws/schemas.py` 里的 pydantic 模型），调用点用 `events.publish(session_id, 常量, 模型实例)`，

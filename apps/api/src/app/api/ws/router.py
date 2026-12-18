@@ -50,15 +50,15 @@ ws 路由**不进 OpenAPI**（`/openapi.json` 里看不到），所以协议写�
 
     统一 `web.` 前缀，与推送 `web.server_status_changed` 同一命名空间。
 
-    web.preview_status     {} → 预览状态快照
-    web.sandbox_status     {} → 沙箱状态快照；未启动（preview_time 为 NULL）或
-                               上次预览失败时，后台拉起沙箱 + dev server。
-                               应答是触发前的快照，后续变化走推送。
-    web.preview_heartbeat  {} → 续期（把 preview_time 刷成当前时刻），返回
-                               {session_id, extended}。extended=false 表示沙箱
-                               已不在跑，不会复活。
-    file.stat              {"path"} → 文件/目录元数据；目录带直接子项 children。
-    file.read              {"path"} → {content, encoding, size, mtime, ctime, totalLine}。
+    web.preview_status        {} → 预览状态快照（只读）
+    web.sandbox_preview_start {} → 启动预览：已在运行返回 running 快照；否则返回
+                                   building 快照，后台检查项目 → 装依赖 → 起 dev
+                                   server，进度与结果走推送。
+    web.preview_heartbeat     {} → 续期（把 preview_time 刷成当前时刻），返回
+                                  {session_id, extended}。extended=false 表示沙箱
+                                  已不在跑，不会复活。
+    file.stat                 {"path"} → 文件/目录元数据；目录带直接子项 children。
+    file.read                 {"path"} → {content, encoding, size, mtime, ctime, totalLine}。
 
     例外：`file.*` 不带 `web.` 前缀——名字沿用 Coze IDE 的线上协议（docs/test.md），
     前端按原名字调用。

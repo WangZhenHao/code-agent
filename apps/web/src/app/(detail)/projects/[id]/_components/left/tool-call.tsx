@@ -8,6 +8,8 @@ import {
   FileIcon,
   FilePenIcon,
   FileSearchIcon,
+  PackageIcon,
+  PlayIcon,
   SparklesIcon,
   SquareTerminalIcon,
   TextSearchIcon,
@@ -268,5 +270,16 @@ const TOOL_META: Record<
     label: "读取技能",
     icon: SparklesIcon,
     target: (a) => asString(a.name),
+  },
+  install_dependencies: {
+    label: "安装依赖",
+    icon: PackageIcon,
+    // 无参数工具：运行中 target 为空（显示 loading），结束后只显示标签
+    target: () => "",
+  },
+  start_web_server: {
+    label: "启动服务",
+    icon: PlayIcon,
+    target: () => "",
   },
 }

@@ -7,8 +7,8 @@
     这就是个越权写入面。
   - 空的 parts 直接 422，不能落到 start_run——空输入跑一轮图只会产出一条
     莫名其妙的空回复。
-  - `start_agent_run` 必须先把沙箱和预览服务拉起来再起 run，否则模型第一个
-    bash 工具就会砸在"沙箱未就绪"上。
+  - `start_agent_run` 必须先把沙箱拉起来再起 run，否则模型第一个 bash 工具
+    就会砸在"沙箱未就绪"上。
   - `agent_command` 只返回 run_id、不 await 整轮。
 
 外部依赖（DB session / start_sandbox / get_session）都用假对象替换，断言落在
@@ -172,7 +172,6 @@ class StartAgentRunTestCase(unittest.IsolatedAsyncioTestCase):
         FakeThreadSession.instances.clear()
         self._stack = patched(
             start_sandbox=mock.AsyncMock(return_value=self.sandbox),
-            start_preview=mock.Mock(),
             get_session=fake_get_session,
         )
         self.addCleanup(stop_all, self._stack)
@@ -181,21 +180,13 @@ class StartAgentRunTestCase(unittest.IsolatedAsyncioTestCase):
         run_id = await service.start_agent_run(_state())
         self.assertEqual(run_id, "run-123")
 
-    async def test_starts_sandbox_and_preview_before_run(self):
+    async def test_starts_sandbox_before_run(self):
         await service.start_agent_run(_state())
         service.start_sandbox.assert_awaited_once_with("s1")
-        # 预览在后台起（不 await、不阻塞本轮），交给 sandbox/preview.py 探测就绪。
-        service.start_preview.assert_called_once_with("s1", self.sandbox)
 
         run = FakeThreadSession.instances[-1]
         self.assertEqual(run.thread_id, "s1")
         self.assertEqual(run.started[0]["session"]["id"], "s1")
-
-    async def test_preview_not_started_when_sandbox_fails(self):
-        service.start_sandbox = mock.AsyncMock(side_effect=RuntimeError("no sandbox"))
-        with self.assertRaises(RuntimeError):
-            await service.start_agent_run(_state())
-        service.start_preview.assert_not_called()
 
     async def test_sandbox_failure_prevents_run(self):
         # 沙箱起不来时不能登记 run：那会跑出一轮"工具全失败"的对话并落库。

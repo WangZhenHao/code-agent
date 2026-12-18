@@ -1,5 +1,13 @@
-# 构建上下文：见 sandbox-image/Dockerfile（仓库根 + 白名单 .dockerignore）# 模板自带的 git 仓库（gitlink 子模块，带独立历史）——绝不能进沙箱。
-templete/nextjs/file/.git/
-templete/nextjs/file/.DS_Store
-templete/nextjs/file/node_modules/
-templete/nextjs/file/.next/
+# 构建上下文：仓库根，见 deploy/api/sandbox-image/Dockerfile。
+# Docker 不读 .gitignore，这里只排掉不该进上下文的本地产物与模板自带仓库。
+
+# codegen 的本地依赖与构建产物由镜像内的 codegen-build 阶段重新生成
+package/codegen/node_modules/
+package/codegen/dist/
+
+# 模板里意外带上的依赖目录与 git 历史（nuxt 模板自带 .git）
+package/codegen/template/*/node_modules/
+package/codegen/template/*/.next/
+package/codegen/template/*/.nuxt/
+package/codegen/template/nuxt/.git/
+package/codegen/template/*/.DS_Store

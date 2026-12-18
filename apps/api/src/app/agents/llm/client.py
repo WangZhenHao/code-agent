@@ -89,6 +89,28 @@ def _take_usage(
     return latest
 
 
+def _drop_empty_tool_call_fields(chunk: ChatGenerationChunk) -> None:
+    """把 tool_call_chunk 上的空字符串 name/id 归一成 None。
+
+    网关给 deepseek-v4.1-flash 的流式分块在**每一帧**都显式回传
+    `"name": ""` / `"id": ""`（deepseek-v4-pro 是省略这两个字段），而
+    LangChain 的 v3 内容块合并（`_merge_block_delta_into_store`）只跳过
+    None，空串会把首帧读到的真实 name/id 覆盖掉：消息落到 state 里就成了
+    「没有名字的工具调用」，ToolNode 报 `xxx is not a valid tool`。
+
+    空 name/id 本来就没有语义（名字在首帧给全），统一置 None 后，v1 与 v3
+    两条合并路径都退回「缺省即不改」的正确行为。对所有 provider 无害。
+    """
+    message = chunk.message
+    if not isinstance(message, AIMessageChunk) or not message.tool_call_chunks:
+        return
+    for tool_call in message.tool_call_chunks:
+        if tool_call.get("name") == "":
+            tool_call["name"] = None
+        if tool_call.get("id") == "":
+            tool_call["id"] = None
+
+
 def _dedupe_usage(
     chunks: Iterator[ChatGenerationChunk],
 ) -> Iterator[ChatGenerationChunk]:
@@ -100,6 +122,7 @@ def _dedupe_usage(
     latest: UsageMetadata | None = None
     pending: ChatGenerationChunk | None = None
     for chunk in chunks:
+        _drop_empty_tool_call_fields(chunk)
         latest = _take_usage(chunk, latest)
         if pending is not None:
             yield pending
@@ -118,6 +141,7 @@ async def _adedupe_usage(
     latest: UsageMetadata | None = None
     pending: ChatGenerationChunk | None = None
     async for chunk in chunks:
+        _drop_empty_tool_call_fields(chunk)
         latest = _take_usage(chunk, latest)
         if pending is not None:
             yield pending

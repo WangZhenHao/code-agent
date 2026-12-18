@@ -27,6 +27,7 @@ jobs:
           cache-dependency-path: |
             apps/web/pnpm-lock.yaml
             apps/admin/pnpm-lock.yaml
+            package/codegen/pnpm-lock.yaml
 
       - uses: astral-sh/setup-uv@v6
         with:
@@ -38,7 +39,8 @@ jobs:
         run: |
           cd apps/web && pnpm install --frozen-lockfile
           cd ../admin && pnpm install --frozen-lockfile
-          cd ../api && uv sync --locked
+          cd ../../package/codegen && pnpm install --frozen-lockfile
+          cd ../../apps/api && uv sync --locked
 
       # 各 app 的 .env 只在本地存在且被 gitignore，CI 上统一用仓库里的示例值兜底。
       # api 是硬需求：app.settings 在导入时就实例化 Settings()，必填字段缺失会让
