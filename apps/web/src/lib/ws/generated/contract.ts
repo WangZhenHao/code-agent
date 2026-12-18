@@ -28,7 +28,7 @@ export const WS_PUSH_EVENTS: readonly WsPushEvent[] = [
   "web.setup_status_changed",
 ]
 
-export type WsRequestMethod = "file.read" | "file.stat" | "web.preview_heartbeat" | "web.preview_status" | "web.sandbox_status"
+export type WsRequestMethod = "file.read" | "file.stat" | "web.preview_heartbeat" | "web.preview_status" | "web.sandbox_preview_start"
 
 export interface WsRequestParams {
   "file.read": {
@@ -39,7 +39,7 @@ export interface WsRequestParams {
   }
   "web.preview_heartbeat": Record<string, never>
   "web.preview_status": Record<string, never>
-  "web.sandbox_status": Record<string, never>
+  "web.sandbox_preview_start": Record<string, never>
 }
 
 export interface WsRequestResult {
@@ -76,7 +76,7 @@ export interface WsRequestResult {
     preview_url: string | null
     preview_enabled: boolean
   }
-  "web.sandbox_status": {
+  "web.sandbox_preview_start": {
     status: string
     preview_url: string | null
     preview_enabled: boolean
@@ -88,5 +88,5 @@ export const WS_REQUEST_METHODS: readonly WsRequestMethod[] = [
   "file.stat",
   "web.preview_heartbeat",
   "web.preview_status",
-  "web.sandbox_status",
+  "web.sandbox_preview_start",
 ]

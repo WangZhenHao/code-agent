@@ -23,7 +23,6 @@ from app.agents.node.state import State
 from app.agents.threading.thread_session import get_session
 from app.api.agent.schemas import SubscribeParams, ToolCallResponse
 from app.api.chat.schemas import ChatCreateRequest
-from app.api.sandbox.preview import start_preview
 from app.api.sandbox.service import start_sandbox
 from app.db.models.session import Messages, MessageStatus, Role
 
@@ -94,11 +93,10 @@ async def start_agent_run(state: State) -> str:
     """
     session_id = state["session"]["id"]
 
-    # start_sandbox 幂等（已有则复用），且直接返回句柄——别再调
-    # create_sandbox_for_id，那个不去重，每调一次建一个。
-    sandbox = await start_sandbox(session_id)
-    # 预览在后台确保可用（探测 3000 端口，就绪后写库并推给前端），不等它。
-    # start_preview(session_id, sandbox)
+    # start_sandbox 幂等（已有则复用）——别再调 create_sandbox_for_id，那个
+    # 不去重，每调一次建一个。沙箱起不来就不登记 run（异常直接冒泡）。
+    # 预览不在这里拉起：由前端 WS 请求 web.sandbox_preview_start 触发。
+    await start_sandbox(session_id)
 
     return await get_session(session_id).start_run(state)
 

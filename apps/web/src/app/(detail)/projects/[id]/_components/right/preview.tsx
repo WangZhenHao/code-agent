@@ -47,7 +47,7 @@ const Preview = () => {
   const { call } = useWs()
   const [previewEnabled, setPreviewEnabled] = useState(false)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
-  // 安装依赖 / 启动服务的即时进度。不落库，刷新后回落到 web.sandbox_status 快照。
+  // 安装依赖 / 启动服务的即时进度。不落库，刷新后回落到 web.sandbox_preview_start 快照。
   const [setup, setSetup] = useState<SetupSnapshot | null>(null)
   // 上一拍心跳还没回来时跳过本轮，避免冷启动/断网时堆请求
   const heartbeatInFlight = useRef(false)
@@ -78,10 +78,10 @@ const Preview = () => {
 
   const refresh = useCallback(async () => {
     try {
-      applySnapshot(await call<PreviewSnapshot>("web.sandbox_status", {}))
+      applySnapshot(await call<PreviewSnapshot>("web.sandbox_preview_start", {}))
     } catch (error) {
       // 首次查询失败不致命：推送到达时仍会补上状态，续期下一拍也会再试
-      console.warn("web.sandbox_status 请求失败", error)
+      console.warn("web.sandbox_preview_start 请求失败", error)
     }
   }, [applySnapshot, call])
 

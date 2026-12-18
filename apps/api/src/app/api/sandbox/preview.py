@@ -1,15 +1,17 @@
-"""沙箱内的预览服务：探测 / 兜底拉起 dev server、写库、推给前端。
+"""沙箱内的预览服务：检查项目、装依赖、起 dev server、写库、推给前端。
 
-开发服务器由 agent 通过 `install_dependencies` / `start_web_server` 工具主动拉起
-（见 `agents/tools/dev_server.py`）。本模块负责两件事：
+前端通过 WS 请求 `web.sandbox_preview_start` 触发预览：
 
-1. **探测与兜底**：每次 agent run 开始时 `start_preview` 在后台跑一遍——服务已在
-   跑就同步状态；`/workspace` 里有 `node_modules` 但服务没起来（典型是沙箱被
-   sweeper 暂停后恢复，PVC 里的依赖还在）就兜底拉起一次；项目还没建好则保持
-   idle，不再像以前那样每次都落一个 failed。
-2. **状态出口**：写 `sessions.preview_*` 并推 `web.server_status_changed`。
-   agent 工具与本模块共用 `ensure_dev_server`，靠同一把按会话的锁避免两边同时
-   探测失败、各起一个 dev server 抢 3000。
+1. 请求侧（`request_preview_start`）只查库判断：dev server 已经在跑就直接返回
+   running 快照；否则落 building、返回 building 快照，并把后续流程丢到后台任务
+   `_run_preview_start`（不阻塞 WS，冷启动一次沙箱最长 180s）。
+2. 后台任务：起沙箱 → 检查 `/workspace/package.json` → 没有项目则回到 idle →
+   有项目则装依赖（推 `web.setup_status_changed` stage=dependencies）→ 起 dev
+   server（推 stage=server 与 `web.server_status_changed`）。
+
+agent 的 `install_dependencies` / `start_web_server` 工具复用同一套
+`install_dependencies` / `start_web_server` 动作，靠按会话的锁避免两边同时
+探测失败、各起一个 dev server 抢 3000。
 
 就绪的判据仍是 `localhost:3000` 返回 200，而不是「命令跑完了」。
 
@@ -65,19 +67,44 @@ HAS_DEPS_COMMAND = (
     "echo $?'"
 )
 
+# 项目是否已初始化。和上面的区别：不要求 node_modules——WS 触发预览时项目可能
+# 刚建好还没装依赖，这时应该自动去装。
+HAS_PACKAGE_JSON_COMMAND = "sh -c 'test -f /workspace/package.json; echo $?'"
+
+# 安装依赖。pnpm 是模板约定的包管理器（见 agent_prompt 与 codegen 模板）。首次安装
+# 可能拉几百个包，默认 120s 不够，给 600s。
+INSTALL_COMMAND = "sh -c 'cd /workspace && pnpm install'"
+INSTALL_TIMEOUT = 600
+
+# 事件 message / 工具输出里只留末尾这么多字符：日志头部是版本信息，有价值的
+# 报错基本在尾部，整段塞进事件既超长又没人看。
+_TAIL_CHARS = 2000
+
 # 首次编译通常十几秒，给足余量。
 _PROBE_INTERVAL = 1.5
 _PROBE_ATTEMPTS = 60
 
+# 沙箱刚 resume 时命令接口可能还没真正可用：检查 package.json 失败时重试几次，
+# 避免把「沙箱没就绪」误判成「没有项目」。
+_PACKAGE_CHECK_INTERVAL = 1.5
+_PACKAGE_CHECK_ATTEMPTS = 10
+
 # 后台任务要留强引用：只被事件循环弱引用着的话可能中途被 GC，异常也会被静默吞掉。
 _tasks: set[asyncio.Task] = set()
 
-# WS 触发的「启沙箱 + 起预览」任务，按 session_id 去重；_tasks 负责强引用。
-_ensure_tasks: dict[str, asyncio.Task] = {}
+# WS 触发的「装依赖 + 起服务」任务，按 session_id 去重；_tasks 负责强引用。
+_start_tasks: dict[str, asyncio.Task] = {}
 
-# agent 工具与 run 开头的兜底共用同一把锁：否则两边同时探测失败会各起一个
-# dev server，后起的那个因端口占用直接失败。
+# agent 工具与 WS 触发共用同一把锁：否则两边同时探测失败会各起一个 dev server，
+# 后起的那个因端口占用直接失败。
 _start_locks: dict[str, asyncio.Lock] = {}
+
+
+def _tail(text: str, limit: int = _TAIL_CHARS) -> str:
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return "…" + text[-limit:]
 
 
 def preview_payload(status: str, preview_url: str | None) -> dict[str, Any]:
@@ -137,37 +164,47 @@ async def touch_preview(session_id: str) -> bool:
     return result.first() is not None
 
 
-def start_preview(session_id: str, sandbox: Sandbox) -> None:
-    """后台保证预览可用，并推送最终状态。不 await、不抛异常。"""
-    task = asyncio.create_task(_ensure(session_id, sandbox))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+async def request_preview_start(row: Session) -> dict[str, Any]:
+    """`web.sandbox_preview_start` 的请求侧逻辑：已在跑返回 running，否则起后台任务。
 
-
-def ensure_sandbox_and_preview(session_id: str) -> None:
-    """后台拉起沙箱 + 预览。WS 只有 session_id，拿不到句柄时走这里。
-
-    和 `start_preview` 一样不 await、不抛异常。按 session_id 去重：同一会话已有
-    任务在跑就不再起——`start_sandbox` 自己有锁，但重复任务会让第二次调用白等
-    create/resume 的超时窗口，再白跑一遍 probe。
+    `row` 是调用方 `resolve_devbox` 查出来的 Session 行（已完成归属校验）。
+    后台任务按 session_id 去重：同一个会话重复触发不会重复装依赖/起服务。
     """
-    running = _ensure_tasks.get(session_id)
+    if row.preview_status == PreviewStatus.running.value:
+        return preview_params(row)
+
+    # 已有后台任务在跑：直接回 building，不重复写库/推送。
+    running = _start_tasks.get(row.id)
+    if running is not None and not running.done():
+        return preview_payload(PreviewStatus.building.value, None)
+
+    # 保留已有的 preview_time：它标记「沙箱在跑」，building 阶段不该把它清掉。
+    await persist_preview(row.id, PreviewStatus.building, None, row.preview_time)
+    _publish(row.id, PreviewStatus.building, None)
+    _schedule_preview_start(row.id)
+    return preview_payload(PreviewStatus.building.value, None)
+
+
+def _schedule_preview_start(session_id: str) -> None:
+    """后台跑 `_run_preview_start`，按 session_id 去重。不 await、不抛异常。"""
+    running = _start_tasks.get(session_id)
     if running is not None and not running.done():
         return
-    task = asyncio.create_task(_start_sandbox_then_preview(session_id))
-    _ensure_tasks[session_id] = task
+    task = asyncio.create_task(_run_preview_start(session_id))
+    _start_tasks[session_id] = task
     _tasks.add(task)
 
     def _done(t: asyncio.Task) -> None:
         _tasks.discard(t)
         # 只有还是自己占着槽位时才清，避免清掉后起的新任务
-        if _ensure_tasks.get(session_id) is t:
-            _ensure_tasks.pop(session_id, None)
+        if _start_tasks.get(session_id) is t:
+            _start_tasks.pop(session_id, None)
 
     task.add_done_callback(_done)
 
 
-async def _start_sandbox_then_preview(session_id: str) -> None:
+async def _run_preview_start(session_id: str) -> None:
+    """后台：起沙箱 → 有项目就装依赖 + 起服务，全程推送进度。"""
     # 延迟 import：service 会拉进 k8s SDK，放在模块顶层会让 preview 的纯函数
     # （preview_payload 等）也背上这个依赖。
     from app.api.sandbox.service import start_sandbox
@@ -176,34 +213,149 @@ async def _start_sandbox_then_preview(session_id: str) -> None:
         sandbox = await start_sandbox(session_id)
     except Exception:
         logger.exception("沙箱启动失败 id=%s", session_id)
-        await persist_preview(session_id, PreviewStatus.failed, None, None)
-        _publish(session_id, PreviewStatus.failed, None)
+        await _fail_preview(session_id)
         return
-    start_preview(session_id, sandbox)
 
-
-async def _ensure(session_id: str, sandbox: Sandbox) -> None:
-    """每个 run 开头跑一遍：同步状态，必要时兜底拉起。
-
-    只有 `/workspace` 里已经有 package.json + node_modules 才动手。项目还没建、
-    依赖还没装时 agent 会自己调工具，这里保持 idle——以前无条件尝试启动，空目录
-    的会话每次发消息都落一个 failed，前端一进来就是错误态。
-    """
     try:
-        if not await asyncio.to_thread(has_dependencies, sandbox):
+        has_project = await asyncio.to_thread(_wait_package_json, sandbox)
+        if has_project is None:
+            # 重试后命令仍跑不通（沙箱刚恢复但还没就绪、隧道断了等）：落 failed，
+            # 不能当成「没有项目」回到 idle，否则前端看不到任何失败提示。
+            logger.warning("沙箱命令不可用，无法检查项目 id=%s", session_id)
+            await _fail_preview(session_id)
             return
-        await ensure_dev_server(session_id, sandbox)
+        if not has_project:
+            # 还没建项目：回到 idle，不装依赖也不落 failed；等 agent 建好项目后
+            # 前端再次请求 web.sandbox_preview_start 会重新走这里。
+            await persist_preview(session_id, PreviewStatus.idle, None, None)
+            _publish(session_id, PreviewStatus.idle, None)
+            return
+
+        installed, _ = await install_dependencies(session_id, sandbox)
+        if not installed:
+            await _fail_preview(session_id)
+            return
+
+        started, _ = await start_web_server(session_id, sandbox)
+        if not started:
+            await _fail_preview(session_id)
     except Exception:
-        # 后台任务里的异常没有调用方接，只能记日志，不能让任务静默死掉。
+        # 后台任务里的异常没有调用方接，只能记日志并落 failed，不能让任务静默死掉。
         logger.exception("预览启动失败 id=%s", session_id)
+        await _fail_preview(session_id)
+
+
+async def _fail_preview(session_id: str) -> None:
+    await persist_preview(session_id, PreviewStatus.failed, None, None)
+    _publish(session_id, PreviewStatus.failed, None)
+
+
+async def install_dependencies(session_id: str, sandbox: Sandbox) -> tuple[bool, str]:
+    """装 `/workspace` 的依赖并推送进度，返回 (是否成功, 文本)。
+
+    WS 触发的后台流程与 agent 的 `install_dependencies` 工具共用；文本给模型看，
+    事件给前端看。缺 package.json 时不算失败（返回 False 但不推事件）。
+    """
+    if not await asyncio.to_thread(has_package_json, sandbox):
+        return (
+            False,
+            "错误：/workspace 下没有 package.json。请先用 codegen init 建项目，"
+            "再调用 install_dependencies。",
+        )
+
+    publish_setup(session_id, "dependencies", "running")
+    try:
+        stdout, stderr, exit_code = await asyncio.to_thread(
+            _run_shell, sandbox, INSTALL_COMMAND, INSTALL_TIMEOUT
+        )
+    except Exception as exc:  # noqa: BLE001 - 任何异常都要变成事件和文本，不许冒泡
+        detail = f"{type(exc).__name__}: {exc}"
+        publish_setup(session_id, "dependencies", "failed", detail)
+        return False, f"错误：{detail}"
+
+    if exit_code != 0:
+        detail = _tail(stderr or stdout) or "（无输出）"
+        publish_setup(session_id, "dependencies", "failed", detail)
+        return (
+            False,
+            f"依赖安装失败（exit code: {exit_code}）。请按输出修复后重试。\n{detail}",
+        )
+
+    publish_setup(session_id, "dependencies", "success", _tail(stdout))
+    return True, f"依赖安装完成。\n{_tail(stdout)}"
+
+
+async def start_web_server(session_id: str, sandbox: Sandbox) -> tuple[bool, str]:
+    """起 dev server 并等待就绪，返回 (是否就绪, 文本)，进度走事件推送。
+
+    WS 触发的后台流程与 agent 的 `start_web_server` 工具共用。已在运行时只探测
+    并补齐库状态，不重启。
+    """
+    url = sandbox_url(sandbox)
+
+    # 已经在跑是常态：同一会话第二轮对话或模型重复调用。仍然走一遍
+    # ensure_dev_server——它只做探测，但会把库里的预览状态补齐（沙箱刚恢复时
+    # 库里可能还是旧值），前端才能拿到地址。
+    if await asyncio.to_thread(dev_server_ready, sandbox):
+        try:
+            await ensure_dev_server(session_id, sandbox)
+        except Exception as exc:  # noqa: BLE001 - 异常转成事件 + 文本
+            detail = f"{type(exc).__name__}: {exc}"
+            publish_setup(session_id, "server", "failed", detail)
+            return False, f"错误：{detail}"
+        publish_setup(session_id, "server", "success")
+        return True, f"开发服务器已在运行：{url}"
+
+    if not await asyncio.to_thread(has_dependencies, sandbox):
+        return (
+            False,
+            "错误：/workspace 下缺少 package.json 或 node_modules。"
+            "请先建项目并调用 install_dependencies，再启动服务器。",
+        )
+
+    publish_setup(session_id, "server", "running")
+    try:
+        ready = await ensure_dev_server(session_id, sandbox)
+    except Exception as exc:  # noqa: BLE001 - 同上
+        detail = f"{type(exc).__name__}: {exc}"
+        publish_setup(session_id, "server", "failed", detail)
+        return False, f"错误：{detail}"
+
+    if ready:
+        publish_setup(session_id, "server", "success")
+        return True, f"开发服务器已启动：{url}"
+
+    log = await asyncio.to_thread(dev_server_log, sandbox)
+    detail = _tail(log) or "（/tmp/next.log 无内容）"
+    publish_setup(session_id, "server", "failed", detail)
+    return (
+        False,
+        "开发服务器未在预期时间内就绪。请检查依赖是否装全、"
+        "/workspace/package.json 的 dev 脚本是否可用，修复后重试。\n"
+        f"日志尾部（/tmp/next.log）：\n{detail}",
+    )
+
+
+def _run_shell(
+    sandbox: Sandbox, command: str, timeout: int = 120
+) -> tuple[str, str, int]:
+    """同步跑一条沙箱命令，返回 (stdout, stderr, exit_code)。异常由调用方处理。"""
+    commands = sandbox.commands
+    if commands is None:
+        raise RuntimeError("沙箱没有暴露 commands 接口，无法执行命令")
+    result = commands.run(command, timeout=timeout)
+    return (
+        getattr(result, "stdout", "") or "",
+        getattr(result, "stderr", "") or "",
+        int(getattr(result, "exit_code", -1)),
+    )
 
 
 async def ensure_dev_server(session_id: str, sandbox: Sandbox) -> bool:
     """保证 dev server 可用：已就绪就同步状态，否则拉起并轮询。
 
-    agent 的 `start_web_server` 工具与 run 开头的兜底都走这里，所以按会话加锁
-    （见 `_start_locks`）；重复调用在锁内会先 probe，已在跑就不会重启。
-    返回是否就绪，调用方据此决定工具结果与事件。
+    按会话加锁（见 `_start_locks`）；重复调用在锁内会先 probe，已在跑就不会重启。
+    返回是否就绪，调用方据此决定事件。
     """
     lock = _start_locks.setdefault(session_id, asyncio.Lock())
     async with lock:
@@ -265,9 +417,9 @@ def publish_setup(
     status: Literal["running", "success", "failed"],
     message: str | None = None,
 ) -> None:
-    """推送 ``web.setup_status_changed``：agent 准备环境的进度。
+    """推送 ``web.setup_status_changed``：准备环境的进度。
 
-    和 `_publish` 一样是尽力而为——没人连着返回 0，序列化失败也不该影响工具本身。
+    和 `_publish` 一样是尽力而为——没人连着返回 0，序列化失败也不该影响流程。
     """
     try:
         events.publish(
@@ -296,6 +448,42 @@ def _probe(sandbox: Sandbox) -> bool:
 def dev_server_ready(sandbox: Sandbox) -> bool:
     """`_probe` 的公开名，给 agent 工具判断「是否已经在跑」。"""
     return _probe(sandbox)
+
+
+def probe_package_json(sandbox: Sandbox) -> bool | None:
+    """检查 `/workspace/package.json`：True 存在，False 确认不存在，None 命令执行失败。
+
+    区分 False 和 None 很重要：刚 resume 的沙箱上 `commands.run` 可能失败，把它
+    当成「没有项目」会让预览静默回到 idle；这种情况应重试或落 failed。
+    """
+    commands = sandbox.commands
+    if commands is None:
+        return None
+    try:
+        stdout = (commands.run(HAS_PACKAGE_JSON_COMMAND).stdout or "").strip()
+    except Exception:
+        return None
+    if stdout == "0":
+        return True
+    if stdout == "1":
+        return False
+    return None
+
+
+def _wait_package_json(sandbox: Sandbox) -> bool | None:
+    """`probe_package_json` 带重试：命令失败（None）时等一会儿再试。"""
+    for i in range(_PACKAGE_CHECK_ATTEMPTS):
+        state = probe_package_json(sandbox)
+        if state is not None:
+            return state
+        if i + 1 < _PACKAGE_CHECK_ATTEMPTS:
+            time.sleep(_PACKAGE_CHECK_INTERVAL)
+    return None
+
+
+def has_package_json(sandbox: Sandbox) -> bool:
+    """`/workspace` 里已有项目（package.json）。异常/不存在一律 False。"""
+    return probe_package_json(sandbox) is True
 
 
 def has_dependencies(sandbox: Sandbox) -> bool:
