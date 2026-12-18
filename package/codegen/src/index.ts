@@ -35,10 +35,7 @@ program
         console.log(
           `\nCreated ${result.directory} from template "${result.template}" (${result.files.length} files).\n`
         )
-        console.log("Next steps:")
-        console.log(`  cd ${directory}`)
-        console.log("  pnpm install")
-        console.log("  pnpm dev\n")
+        console.log(`Created successfully in ${directory}`)
       } catch (error) {
         console.error(
           `error: ${error instanceof Error ? error.message : String(error)}`
