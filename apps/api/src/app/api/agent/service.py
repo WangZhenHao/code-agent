@@ -19,17 +19,24 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.helper.ask_user import get_question, resolve_question
 from app.agents.node.state import State
 from app.agents.threading.thread_session import get_session
-from app.api.agent.schemas import SubscribeParams, ToolCallResponse
+from app.api.agent.schemas import (
+    AnswerRequest,
+    PlanResponse,
+    SubscribeParams,
+    ToolCallResponse,
+)
 from app.api.chat.schemas import ChatCreateRequest
 from app.api.sandbox.service import start_sandbox
-from app.db.models.session import Messages, MessageStatus, Role
 
 # ORM 模型起别名 SessionModel：app.agents.node.state 里有个**同名**的 Session
 # （图状态的数据类，只有 id/user_id 两个注解，不是 ORM 模型）。两边一起 import
 # 时后者会盖掉前者，select(Session.id) 就在一个普通类上取属性，报
 # AttributeError。别名让两个名字互不干扰。
+from app.db.models.plan import Plan, PlanStatus
+from app.db.models.session import Messages, MessageStatus, Role
 from app.db.models.session import Session as SessionModel
 from app.db.models.tool_call import ToolCall
 from app.db.session import SessionLocal
@@ -249,3 +256,75 @@ async def agent_abort(
     """
     await _require_owned_session(session, session_id, user_id)
     return {"aborted": await get_session(session_id).cancel()}
+
+
+async def agent_answer(
+    session_id: str,
+    user_id: int,
+    req: AnswerRequest,
+    session: AsyncSession,
+) -> dict:
+    """回答 planAgent 挂起的一个问题，恢复同一轮 run 继续执行。"""
+    await _require_owned_session(session, session_id, user_id)
+
+    pending = get_question(req.question_id)
+    if pending is None or pending.session_id != session_id:
+        raise HTTPException(status_code=404, detail="问题不存在或已过期")
+    if resolve_question(req.question_id, req.answer) is None:
+        raise HTTPException(status_code=409, detail="问题已被回答")
+    return {"answered": True}
+
+
+def _plan_response(plan: Plan) -> PlanResponse:
+    return PlanResponse(
+        id=plan.id,
+        title=plan.title,
+        path=plan.path,
+        content=plan.content,
+        status=plan.status,
+        parent_id=plan.parent_id,
+        created_at=plan.created_at.isoformat() if plan.created_at else None,
+    )
+
+
+async def agent_plans(
+    session_id: str,
+    user_id: int,
+    session: AsyncSession,
+) -> list[PlanResponse]:
+    """列出该会话的全部计划，前端用来合并最新状态。"""
+    await _require_owned_session(session, session_id, user_id)
+    plans = (
+        await session.scalars(
+            select(Plan).where(Plan.session_id == session_id).order_by(Plan.created_at)
+        )
+    ).all()
+    return [_plan_response(plan) for plan in plans]
+
+
+async def agent_plan_status(
+    session_id: str,
+    plan_id: str,
+    user_id: int,
+    status: str,
+    session: AsyncSession,
+) -> PlanResponse:
+    """更新计划状态：executed（执行）或 discarded（丢弃）。"""
+    await _require_owned_session(session, session_id, user_id)
+    if status not in (PlanStatus.executed, PlanStatus.discarded):
+        raise HTTPException(
+            status_code=422, detail="status 只能是 executed 或 discarded"
+        )
+
+    plan = await session.scalar(
+        select(Plan).where(Plan.id == plan_id).where(Plan.session_id == session_id)
+    )
+    if plan is None:
+        raise HTTPException(status_code=404, detail="计划不存在")
+    if plan.status != PlanStatus.pending:
+        raise HTTPException(status_code=409, detail="该计划已被处理")
+
+    plan.status = status
+    await session.commit()
+    await session.refresh(plan)
+    return _plan_response(plan)

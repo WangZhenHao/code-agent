@@ -11,8 +11,10 @@ import { useMessageChatMessageIdGet } from "@/api/generated/chat/chat"
 
 import { useChatMessage } from "../hook/use-chat-message"
 import { useScrollToBottom } from "../hook/use-scroll-to-bottom"
+import { AskUserCard } from "./ask-user-card"
 import { LoadingIndicator } from "./loading-indicator"
 import { MessageList } from "./message-list"
+import { PlanPanel } from "./plan-panel"
 import LeftHeader from "./left-header"
 
 /**
@@ -97,6 +99,8 @@ function ChatPanel({ sessionId }: { sessionId: string }) {
           ) : null}
 
           {isLoading ? <LoadingIndicator label="思考中" /> : null}
+          <AskUserCard sessionId={sessionId} />
+          <PlanPanel sessionId={sessionId} onSubmit={submit} />
           {error ? (
             <div className="text-sm text-destructive">
               {error instanceof Error

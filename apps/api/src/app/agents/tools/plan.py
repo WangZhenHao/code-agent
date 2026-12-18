@@ -1,0 +1,153 @@
+"""plan 模式专用工具：ask_user（向用户提问并挂起）与 write_plan（落盘计划文件）。
+
+这两个工具只在 planAgent 里注册，不进 create_tools：它们都绑定 session_id，
+且 write_plan 是 plan 模式下**唯一**允许的写文件入口（只写 .code-agent/plan-*.md），
+不能混进通用工具集被 agent 模式误用。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Annotated, Any
+
+from langchain_core.tools import BaseTool, InjectedToolCallId, tool
+
+from app.agents.helper.ask_user import discard_question, register_question
+from app.agents.tools._common import SandboxLike
+from app.agents.tools.write_file import write_file
+from app.db.ids import new_id
+from app.db.models.plan import Plan, PlanStatus
+from app.db.session import SessionLocal
+
+logger = logging.getLogger(__name__)
+
+ASK_USER_DESCRIPTION = """向用户提问，请用户对会实质影响方案的决策做选择。
+
+调用后本轮会暂停，前端弹出问题卡片；用户选择后把答案作为本工具的返回值交还给你。
+只有确实存在歧义、且不同选择会导致不同方案时才调用；能从代码库推断的不要问。
+
+参数：
+- question: 要问用户的问题，一句话说清背景和需要决定什么。
+- options: 2-4 个互斥选项，每个选项是一句可直接作为决定的完整描述。
+- allow_free_text: 是否允许用户输入自定义答案（默认 true）。"""
+
+WRITE_PLAN_DESCRIPTION = """把最终实施计划保存成计划文件，交给用户审核后决定是否执行。
+
+参数：
+- title: 计划标题（简短概括要做什么）。
+- content: 完整的 markdown 计划正文，包含改动点（文件相对路径、要做什么）、
+  执行顺序、验证方式与关键取舍。不得包含服务器或本机的绝对路径。
+
+每个计划会保存为工作区 `.code-agent/plan-<id>.md`，由后端写入——
+plan 模式没有其他写文件手段。用户意图只是提问、不需要改代码时不要调用本工具。"""
+
+
+def _emit_custom(session_id: str, name: str, payload: dict[str, Any]) -> None:
+    """推一条 custom:<name> SSE 事件（与 finish 的 custom:usage 同形）。"""
+    from app.agents.threading.thread_session import get_session
+
+    try:
+        get_session(session_id)._emit(
+            {
+                "type": "event",
+                "method": "custom",
+                "params": {
+                    "namespace": [],
+                    "data": {"name": name, "payload": payload},
+                },
+            }
+        )
+    except Exception:
+        logger.exception("custom:%s 事件推送失败 session_id=%s", name, session_id)
+
+
+def build_ask_user_tool(session_id: str) -> BaseTool:
+    """构造绑定到该会话的 ask_user 工具。"""
+
+    @tool("ask_user", description=ASK_USER_DESCRIPTION)
+    async def _ask_user(
+        question: str,
+        options: list[str],
+        allow_free_text: bool = True,
+    ) -> str:
+        pending = register_question(
+            session_id=session_id,
+            question=question,
+            options=options,
+            allow_free_text=allow_free_text,
+        )
+        _emit_custom(
+            session_id,
+            "ask_user",
+            {
+                "question_id": pending.question_id,
+                "question": question,
+                "options": options,
+                "allow_free_text": allow_free_text,
+            },
+        )
+        try:
+            answer = await pending.future
+        finally:
+            discard_question(pending.question_id)
+        return f"用户的选择：{answer}"
+
+    return _ask_user
+
+
+def build_write_plan_tool(sandbox: SandboxLike, session_id: str) -> BaseTool:
+    """构造绑定到该沙箱与会话的 write_plan 工具。"""
+
+    @tool("write_plan", description=WRITE_PLAN_DESCRIPTION)
+    async def _write_plan(
+        title: str,
+        content: str,
+        tool_call_id: Annotated[str, InjectedToolCallId],
+    ) -> str:
+        title = (title or "").strip() or "实施计划"
+        if not (content or "").strip():
+            return "错误：计划内容不能为空"
+
+        plan_id = new_id()
+        rel_path = f".code-agent/plan-{plan_id}.md"
+        # sandbox 客户端是同步 requests，丢线程池避免阻塞事件循环。
+        result = await asyncio.to_thread(write_file, sandbox, rel_path, content)
+        if result.startswith("错误"):
+            return result
+
+        try:
+            async with SessionLocal() as session:
+                session.add(
+                    Plan(
+                        id=plan_id,
+                        session_id=session_id,
+                        title=title[:255],
+                        path=rel_path,
+                        content=content,
+                        status=PlanStatus.pending,
+                        tool_call_id=tool_call_id,
+                    )
+                )
+                await session.commit()
+        except Exception:
+            logger.exception("写入 plans 表失败 session_id=%s", session_id)
+            return "错误：计划文件已写入，但记录保存失败，请重试"
+
+        _emit_custom(
+            session_id,
+            "plan",
+            {
+                "id": plan_id,
+                "title": title,
+                "path": rel_path,
+                "content": content,
+                "status": PlanStatus.pending,
+            },
+        )
+        return (
+            f"计划已保存为 {rel_path}（plan_id={plan_id}）。"
+            "请用一两句话告知用户计划已生成，等待用户决定执行、丢弃或提出修改意见。"
+        )
+
+    return _write_plan

@@ -16,7 +16,9 @@ import time
 from typing import Any, cast
 
 from langchain_core.messages import AIMessage, message_to_dict
+from sqlalchemy import select
 
+from app.db.models.plan import Plan
 from app.db.models.session import Messages, MessageStatus, Role
 from app.db.session import SessionLocal
 
@@ -134,6 +136,45 @@ def _round_parts(
     return parts, token
 
 
+async def _plan_parts(session, round_messages) -> list[dict]:
+    """把本轮 write_plan 产出的计划作为 `{type:"plan"}` part 追加，供历史还原卡片。
+
+    通过 tool_call_id 关联：write_plan 工具落 plans 行时带了 LangChain 的
+    tool_call_id，这里从本轮 AI 消息的 tool_calls 里找同名调用。
+    """
+    tool_call_ids: list[str] = []
+    for message in round_messages:
+        if not isinstance(message, AIMessage):
+            continue
+        for call in message.tool_calls or []:
+            if call.get("name") == "write_plan" and call.get("id"):
+                tool_call_ids.append(str(call["id"]))
+    if not tool_call_ids:
+        return []
+
+    plans = (
+        await session.scalars(
+            select(Plan)
+            .where(Plan.tool_call_id.in_(tool_call_ids))
+            .order_by(Plan.created_at)
+        )
+    ).all()
+    return [
+        {
+            "type": "plan",
+            "data": {
+                "id": plan.id,
+                "title": plan.title,
+                "path": plan.path,
+                "content": plan.content,
+                "status": plan.status,
+                "parent_id": plan.parent_id,
+            },
+        }
+        for plan in plans
+    ]
+
+
 async def persist_round(
     state, status: MessageStatus = MessageStatus.complete
 ) -> dict[str, Any]:
@@ -178,6 +219,7 @@ async def persist_round(
             # round_messages 只含本轮新增消息（排除历史、本轮用户输入和合成摘要），
             # 对其中 AI 消息的 usage 求和即本轮真实消耗；usage + duration 附进 parts 末尾。
             parsts, token = _round_parts(round_messages, duration)
+            parsts.extend(await _plan_parts(session, round_messages))
             message = Messages(
                 session_id=session_id,
                 role=Role.assistant,

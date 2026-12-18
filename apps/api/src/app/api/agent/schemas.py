@@ -117,3 +117,30 @@ class ToolCallResponse(BaseModel):
         description="工具返回文本；running 或 interrupted 时可能为空",
         examples=["README.md\nsrc\n"],
     )
+
+
+class AnswerRequest(BaseModel):
+    """`POST /agents/{session_id}/answer` 的请求体：回答 planAgent 的一个问题。"""
+
+    question_id: str = Field(description="ask_user 事件里的问题 id")
+    answer: str = Field(description="用户选择的答案文本")
+
+
+class PlanResponse(BaseModel):
+    """一份计划的快照。"""
+
+    id: str
+    title: str
+    path: str = Field(description="沙箱内相对路径，如 .code-agent/plan-xxx.md")
+    content: str = Field(description="计划 markdown 正文")
+    status: str = Field(description="pending / executed / discarded")
+    parent_id: str | None = Field(default=None)
+    created_at: str | None = Field(default=None)
+
+
+class PlanStatusRequest(BaseModel):
+    """`POST /agents/{session_id}/plans/{plan_id}/status` 的请求体。"""
+
+    status: str = Field(
+        description="目标状态：executed 或 discarded", examples=["executed"]
+    )

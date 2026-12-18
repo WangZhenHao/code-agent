@@ -6,6 +6,7 @@
  */
 
 export * from './abortResponse';
+export * from './answerRequest';
 export * from './audioContentBlock';
 export * from './audioContentBlockExtras';
 export * from './chatCreateRequest';
@@ -39,6 +40,8 @@ export * from './nonStandardContentBlock';
 export * from './nonStandardContentBlockValue';
 export * from './plainTextContentBlock';
 export * from './plainTextContentBlockExtras';
+export * from './planResponse';
+export * from './planStatusRequest';
 export * from './platform';
 export * from './publicStatus';
 export * from './reasoningContentBlock';

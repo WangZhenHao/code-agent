@@ -16,14 +16,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.agent.schemas import (
     AbortResponse,
+    AnswerRequest,
     CommandResponse,
+    PlanResponse,
+    PlanStatusRequest,
     SubscribeParams,
     ThreadStateResponse,
     ToolCallResponse,
 )
 from app.api.agent.service import (
     agent_abort,
+    agent_answer,
     agent_command,
+    agent_plan_status,
+    agent_plans,
     agent_stream_events,
     agent_thread_state,
     agent_tool_call,
@@ -143,6 +149,47 @@ async def thread_abort(
     周期正常。
     """
     return await agent_abort(session_id=session_id, user_id=user.id, session=session)
+
+
+@router.post("/{session_id}/answer")
+async def thread_answer(
+    session_id: str,
+    req: AnswerRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """回答 planAgent 通过 ask_user 提出的问题，恢复挂起的那一轮 run。"""
+    return await agent_answer(
+        session_id=session_id, user_id=user.id, req=req, session=session
+    )
+
+
+@router.get("/{session_id}/plans", response_model=list[PlanResponse])
+async def thread_plans(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """列出该会话的所有计划（plan 卡片用它同步最新状态）。"""
+    return await agent_plans(session_id=session_id, user_id=user.id, session=session)
+
+
+@router.post("/{session_id}/plans/{plan_id}/status", response_model=PlanResponse)
+async def thread_plan_status(
+    session_id: str,
+    plan_id: str,
+    req: PlanStatusRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """用户对计划做决策：executed（执行）或 discarded（丢弃）。"""
+    return await agent_plan_status(
+        session_id=session_id,
+        plan_id=plan_id,
+        user_id=user.id,
+        status=req.status,
+        session=session,
+    )
 
 
 # ── 旧路径 ───────────────────────────────────────────────────────────────

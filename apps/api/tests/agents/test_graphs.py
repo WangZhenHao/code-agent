@@ -93,15 +93,26 @@ class PlanBranchRunTestCase(unittest.IsolatedAsyncioTestCase):
     """plan 分支端到端跑一遍裸图：不调模型、不碰沙箱、不连库。"""
 
     async def test_plan_branch_produces_assistant_message_and_persists(self):
-        graph = build_graph()
-
         persisted: dict = {}
 
         async def fake_persist(state, status):
             persisted["status"] = status
             persisted["currentRoundMessages"] = state.get("currentRoundMessages")
 
-        with mock.patch("app.agents.node.finish.persist_round", fake_persist):
+        # planAgent 现在会拉沙箱、调模型，离线测试里换成最小假节点，
+        # 只验路由与收尾；节点本身由 tests/agents/test_plan_agent.py 覆盖。
+        async def fake_plan_agent(state, config):
+            return {
+                "messages": [{"role": "assistant", "content": "[planAgent] fake"}],
+                "currentRoundMessages": [],
+            }
+
+        with (
+            mock.patch("app.agents.node.finish.persist_round", fake_persist),
+            mock.patch("app.agents.graphs.plan_agent", fake_plan_agent),
+        ):
+            # 必须在 patch 之后编译：add_node 捕获的是编译时的函数对象。
+            graph = build_graph()
             result = await graph.ainvoke(
                 {
                     "mode": MessageMode.plan,
