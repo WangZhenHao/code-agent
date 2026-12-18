@@ -161,7 +161,7 @@ class InstallDependenciesTestCase(unittest.IsolatedAsyncioTestCase):
         self._publish = mock.Mock()
         stack = [
             mock.patch.object(preview, "publish_setup", self._publish),
-            mock.patch.object(preview, "has_package_json", return_value=True),
+            mock.patch.object(preview, "_wait_package_json", return_value=True),
         ]
         for p in stack:
             p.start()
@@ -196,21 +196,58 @@ class InstallDependenciesTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_unexpected_exception_becomes_event_and_text(self):
         self.sandbox.commands.run.side_effect = RuntimeError("tunnel down")
-        ok, text = await preview.install_dependencies(SID, self.sandbox)
+        with mock.patch.object(preview, "_RUN_SHELL_RETRY_INTERVAL", 0):
+            ok, text = await preview.install_dependencies(SID, self.sandbox)
 
         self.assertFalse(ok)
         self.assertEqual(self._stages()[-1], ("dependencies", "failed"))
         self.assertIn("tunnel down", self._publish.call_args.args[3])
         self.assertIn("tunnel down", text)
 
+    async def test_transient_sandbox_error_is_retried(self):
+        # 沙箱刚 resume 时 router 可能先回 502，重试到成功即可，不该报错给模型。
+        self.sandbox.commands.run.side_effect = [
+            RuntimeError("Failed to communicate with the sandbox"),
+            mock.Mock(stdout="Added 120 packages", stderr="", exit_code=0),
+        ]
+        with mock.patch.object(preview, "_RUN_SHELL_RETRY_INTERVAL", 0):
+            ok, text = await preview.install_dependencies(SID, self.sandbox)
+
+        self.assertTrue(ok)
+        self.assertEqual(self.sandbox.commands.run.call_count, 2)
+        self.assertEqual(self._stages()[-1], ("dependencies", "success"))
+        self.assertIn("依赖安装完成", text)
+
+    async def test_timeout_is_not_retried(self):
+        # 超时不重试：再跑一遍等于把同一段可能还在执行的命令从头再来。
+        class ReadTimeout(Exception):
+            pass
+
+        self.sandbox.commands.run.side_effect = ReadTimeout("read timeout")
+        ok, text = await preview.install_dependencies(SID, self.sandbox)
+
+        self.assertFalse(ok)
+        self.assertEqual(self.sandbox.commands.run.call_count, 1)
+        self.assertEqual(self._stages()[-1], ("dependencies", "failed"))
+        self.assertIn("read timeout", text)
+
     async def test_missing_package_json_publishes_nothing(self):
-        with mock.patch.object(preview, "has_package_json", return_value=False):
+        with mock.patch.object(preview, "_wait_package_json", return_value=False):
             ok, text = await preview.install_dependencies(SID, self.sandbox)
 
         self.assertFalse(ok)
         self._publish.assert_not_called()
         self.sandbox.commands.run.assert_not_called()
         self.assertIn("codegen init", text)
+
+    async def test_unavailable_sandbox_on_package_check_fails_without_running(self):
+        with mock.patch.object(preview, "_wait_package_json", return_value=None):
+            ok, text = await preview.install_dependencies(SID, self.sandbox)
+
+        self.assertFalse(ok)
+        self.assertEqual(self._stages()[-1], ("dependencies", "failed"))
+        self.sandbox.commands.run.assert_not_called()
+        self.assertIn("暂不可用", text)
 
 
 class StartWebServerTestCase(unittest.IsolatedAsyncioTestCase):

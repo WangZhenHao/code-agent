@@ -76,6 +76,13 @@ HAS_PACKAGE_JSON_COMMAND = "sh -c 'test -f /workspace/package.json; echo $?'"
 INSTALL_COMMAND = "sh -c 'cd /workspace && pnpm install'"
 INSTALL_TIMEOUT = 600
 
+# 沙箱刚 resume / 重建时，头几条 /execute 常被 router 打回 502：router 缓存的 Pod IP
+# 还指向旧 Pod，或新 Pod 的 Service / DNS 还没就绪。SDK 收到 5xx 会清掉自己的 Pod IP
+# 缓存，下一次请求重新解析即可成功，所以这里短暂重试几次，别把偶发 502 丢给模型。
+# 超时不重试：/execute 超时并不代表命令被杀，重跑等于把 600s 的命令再来一遍。
+_RUN_SHELL_ATTEMPTS = 5
+_RUN_SHELL_RETRY_INTERVAL = 2.0
+
 # 事件 message / 工具输出里只留末尾这么多字符：日志头部是版本信息，有价值的
 # 报错基本在尾部，整段塞进事件既超长又没人看。
 _TAIL_CHARS = 2000
@@ -105,6 +112,22 @@ def _tail(text: str, limit: int = _TAIL_CHARS) -> str:
     if len(text) <= limit:
         return text
     return "…" + text[-limit:]
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    """异常链上是否有超时。
+
+    SDK 把底层 requests 异常包在 SandboxRequestError 里，顶层类型看不出原因，
+    要顺着 __cause__ / __context__ 走到底。
+    """
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if "Timeout" in type(cur).__name__ or "timeout" in str(cur).lower():
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
 
 
 def preview_payload(status: str, preview_url: str | None) -> dict[str, Any]:
@@ -256,7 +279,12 @@ async def install_dependencies(session_id: str, sandbox: Sandbox) -> tuple[bool,
     WS 触发的后台流程与 agent 的 `install_dependencies` 工具共用；文本给模型看，
     事件给前端看。缺 package.json 时不算失败（返回 False 但不推事件）。
     """
-    if not await asyncio.to_thread(has_package_json, sandbox):
+    project = await asyncio.to_thread(_wait_package_json, sandbox)
+    if project is None:
+        detail = "沙箱命令接口暂不可用（已重试），请稍后再调用 install_dependencies。"
+        publish_setup(session_id, "dependencies", "failed", detail)
+        return False, f"错误：{detail}"
+    if not project:
         return (
             False,
             "错误：/workspace 下没有 package.json。请先用 codegen init 建项目，"
@@ -339,11 +367,28 @@ async def start_web_server(session_id: str, sandbox: Sandbox) -> tuple[bool, str
 def _run_shell(
     sandbox: Sandbox, command: str, timeout: int = 120
 ) -> tuple[str, str, int]:
-    """同步跑一条沙箱命令，返回 (stdout, stderr, exit_code)。异常由调用方处理。"""
+    """同步跑一条沙箱命令，返回 (stdout, stderr, exit_code)。异常由调用方处理。
+
+    对非超时的连接类异常重试几次（见 `_RUN_SHELL_ATTEMPTS`）：沙箱刚 resume 时
+    的 502 是瞬态的，重试即可；最后一次仍失败则原样抛出。
+    """
     commands = sandbox.commands
     if commands is None:
         raise RuntimeError("沙箱没有暴露 commands 接口，无法执行命令")
-    result = commands.run(command, timeout=timeout)
+    for attempt in range(_RUN_SHELL_ATTEMPTS):
+        try:
+            result = commands.run(command, timeout=timeout)
+            break
+        except Exception as exc:  # noqa: BLE001 - 判断后要么重试要么原样抛出
+            if _is_timeout_error(exc) or attempt + 1 >= _RUN_SHELL_ATTEMPTS:
+                raise
+            logger.warning(
+                "沙箱命令失败，准备重试 attempt=%d/%d：%s",
+                attempt + 1,
+                _RUN_SHELL_ATTEMPTS,
+                exc,
+            )
+            time.sleep(_RUN_SHELL_RETRY_INTERVAL)
     return (
         getattr(result, "stdout", "") or "",
         getattr(result, "stderr", "") or "",
