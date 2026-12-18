@@ -78,7 +78,9 @@ const Preview = () => {
 
   const refresh = useCallback(async () => {
     try {
-      applySnapshot(await call<PreviewSnapshot>("web.sandbox_preview_start", {}))
+      applySnapshot(
+        await call<PreviewSnapshot>("web.sandbox_preview_start", {})
+      )
     } catch (error) {
       // 首次查询失败不致命：推送到达时仍会补上状态，续期下一拍也会再试
       console.warn("web.sandbox_preview_start 请求失败", error)
