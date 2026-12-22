@@ -4,12 +4,12 @@
  * code-agent-api API
  * OpenAPI spec version: 0.1.0
  */
-import type { PendingQuestionResponse } from './pendingQuestionResponse';
+import type { PendingInputResponse } from './pendingInputResponse';
 
 /**
  * `GET /agents/{session_id}/question` 的响应。
  */
 export interface QuestionResponse {
-  /** 当前待回答的问题；没有时为 null */
-  question?: PendingQuestionResponse | null;
+  /** 当前待用户输入；没有时为 null */
+  pending?: PendingInputResponse | null;
 }

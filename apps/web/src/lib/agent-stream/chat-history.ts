@@ -44,11 +44,17 @@ export function toHistoryMessages(item: {
   // usage 只认 parts 里的 `{type:"usage", data}` 这一项：token 和 duration 都在
   // 它的 data 里（见 message_persistence._round_parts），不读 MessageItem 顶层字段。
   let usagePart: Record<string, unknown> | null = null
+  // 计划卡片 `{type:"plan", data}` 同属整轮，挂到最后一条 AI 消息上渲染在消息流里。
+  const planParts: Record<string, unknown>[] = []
   let lastAi: BaseMessage | null = null
   for (const part of parts) {
     if (!isRecord(part)) continue
     if (part.type === "usage") {
       if (isRecord(part.data)) usagePart = part.data
+      continue
+    }
+    if (part.type === "plan") {
+      if (isRecord(part.data)) planParts.push(part.data)
       continue
     }
     if (!isRecord(part.data)) continue
@@ -68,15 +74,19 @@ export function toHistoryMessages(item: {
     }
   }
 
-  // usage / duration 属于整轮，挂在展开结果里最后一条 AI 消息上，渲染时显示在回复底部。
-  if (lastAi && usagePart && typeof usagePart.total_tokens === "number") {
-    lastAi.additional_kwargs = {
-      ...lastAi.additional_kwargs,
-      token: usagePart,
-      ...(typeof usagePart.duration === "number"
-        ? { duration: usagePart.duration }
-        : {}),
+  // usage / duration / plans 属于整轮，挂在展开结果里最后一条 AI 消息上。
+  if (lastAi) {
+    const extra: Record<string, unknown> = { ...lastAi.additional_kwargs }
+    if (usagePart && typeof usagePart.total_tokens === "number") {
+      extra.token = usagePart
+      if (typeof usagePart.duration === "number") {
+        extra.duration = usagePart.duration
+      }
     }
+    if (planParts.length > 0) {
+      extra.plans = planParts
+    }
+    lastAi.additional_kwargs = extra
   }
   return result
 }

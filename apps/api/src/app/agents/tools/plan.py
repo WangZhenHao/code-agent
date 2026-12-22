@@ -23,16 +23,19 @@ from app.db.session import SessionLocal
 
 logger = logging.getLogger(__name__)
 
-ASK_USER_DESCRIPTION = """向用户提问，请用户对会实质影响方案的决策做选择。
+ASK_USER_DESCRIPTION = """向用户一次性提出需要决策的全部问题，请用户选择后再继续。
 
 调用后本轮会通过 LangGraph interrupt 挂起（状态存进 checkpointer），前端弹出问题卡片；
-用户通过 `/agents/{id}/answer` 回答后以 Command(resume=...) 恢复，答案作为本工具返回值交还给你。
-只有确实存在歧义、且不同选择会导致不同方案时才调用；能从代码库推断的不要问。
+用户通过 `/agents/{id}/answer` 统一提交答案后以 Command(resume=...) 恢复，答案作为本工具返回值交还给你。
+**把所有需要用户决定的问题放进一次调用**，不要分多次调用。
 
 参数：
-- question: 要问用户的问题，一句话说清背景和需要决定什么。
-- options: 2-4 个互斥选项，每个选项是一句可直接作为决定的完整描述。
-- allow_free_text: 是否允许用户输入自定义答案（默认 true）。"""
+- questions: 问题列表，每项包含：
+  - id: 问题标识（如 "q1"），用于对应答案；
+  - question: 要问用户的问题，一句话说清背景和需要决定什么；
+  - options: 2-4 个互斥选项，每个选项是一句可直接作为决定的完整描述；
+  - allow_free_text: 是否允许用户输入自定义答案（默认 true）。
+只有确实存在歧义、且不同选择会导致不同方案时才调用；能从代码库推断的不要问。"""
 
 WRITE_PLAN_DESCRIPTION = """把最终实施计划保存成计划文件，交给用户审核后决定是否执行。
 
@@ -68,30 +71,45 @@ def build_ask_user_tool(session_id: str) -> BaseTool:
     """构造绑定到该会话的 ask_user 工具。
 
     挂起用 LangGraph 原生 `interrupt()`：图会停在这个工具调用处，checkpoint 里
-    保留完整状态；`POST /agents/{id}/answer` 用 `Command(resume=answer)` 恢复后
-    本工具重新执行，`interrupt()` 直接返回用户的答案（模型不会被重新调用）。
+    保留完整状态；`POST /agents/{id}/answer` 用 `Command(resume=...)` 恢复后
+    本工具重新执行，`interrupt()` 直接返回用户提交的答案（模型不会被重新调用）。
 
-    恢复时工具函数会从头再执行一遍，所以 question_id 必须**确定**（取
-    tool_call_id），前端按 id 去重；事件重复推送无害。
+    一次调用可携带多个问题，前端统一提交。恢复时工具函数会从头再执行一遍，
+    所以 question_id 必须**确定**（取 tool_call_id），前端按 id 去重；事件重复
+    推送无害。每个问题，都有推荐的option 放在第一位，并且用括号提示是系统推荐的选项
     """
 
     @tool("ask_user", description=ASK_USER_DESCRIPTION)
     async def _ask_user(
         tool_call_id: Annotated[str, InjectedToolCallId],
-        question: str,
-        options: list[str],
-        allow_free_text: bool = True,
+        questions: list[dict[str, Any]],
     ) -> str:
         question_id = tool_call_id or uuid.uuid4().hex[:12]
+        normalized: list[dict[str, Any]] = []
+        for index, item in enumerate(questions):
+            normalized.append(
+                {
+                    "id": str(item.get("id") or f"q{index + 1}"),
+                    "question": str(item.get("question") or ""),
+                    "options": [str(o) for o in (item.get("options") or [])],
+                    "allow_free_text": bool(item.get("allow_free_text", True)),
+                }
+            )
         payload = {
+            "kind": "ask_user",
             "question_id": question_id,
-            "question": question,
-            "options": options,
-            "allow_free_text": allow_free_text,
+            "questions": normalized,
         }
         _emit_custom(session_id, "ask_user", payload)
         answer = interrupt(payload)
-        return f"用户的选择：{answer}"
+        answers: dict[str, Any] = {}
+        if isinstance(answer, dict):
+            answers = answer.get("answers") or {}
+        lines = [
+            f"{q['question']}\n用户的选择：{answers.get(q['id'], '（未回答）')}"
+            for q in normalized
+        ]
+        return "用户对以下问题的回答：\n" + "\n".join(lines)
 
     return _ask_user
 

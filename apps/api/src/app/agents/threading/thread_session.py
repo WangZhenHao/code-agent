@@ -171,14 +171,15 @@ class ThreadSession:
         """
         return self._spawn_run(state)
 
-    async def resume_run(self, answer: str) -> str:
-        """恢复被 `interrupt()` 挂起的 run：`Command(resume=answer)` 续跑。
+    async def resume_run(self, value: Any) -> str:
+        """恢复被 `interrupt()` 挂起的 run：`Command(resume=value)` 续跑。
 
         和 start_run 一样起一个后台 task、清缓冲、重新登记 abort 上下文；区别是
         传给图的输入是 Command 而不是新的 state，图从 checkpoint 里挂起的那个
-        节点继续（见 tools/plan.py 的 ask_user）。
+        节点继续（见 tools/plan.py 的 ask_user / node/approved.py）。value 可以是
+        任意可序列化值：ask_user 传答案 dict，approved 传决策 dict。
         """
-        return self._spawn_run(Command(resume=answer))
+        return self._spawn_run(Command(resume=value))
 
     def _spawn_run(self, graph_input: State | Command) -> str:
         run_id = str(uuid.uuid4())

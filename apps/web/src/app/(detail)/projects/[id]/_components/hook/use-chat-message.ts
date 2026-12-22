@@ -18,6 +18,7 @@ import { MessageItem } from "@/api/generated/model/messageItem"
 import { MessageMode } from "@/api/generated/model/messageMode"
 import type { TokenUsage } from "@/api/generated/model/tokenUsage"
 import { toHistoryMessages } from "@/lib/agent-stream/chat-history"
+import type { PlanPartData } from "@/app/(detail)/projects/[id]/_components/left/plan-card"
 
 /** finish 节点每轮发出的 `custom:usage` 事件 payload（see agents/node/finish.py）。 */
 type UsageExtension = {
@@ -82,12 +83,17 @@ export const useChatMessage = ({
   // 回写时 usage 还没到，就把这条消息 id 记成待补位；事件走独立订阅（根通道
   // 不含 custom），可能晚于 isLoading 翻转才到达，到了再往 parts 里追加。
   const pendingUsageRef = useRef<string | null>(null)
+  // 本轮 submit 时记录 plan 事件基线，只有相对基线变化的那份才算本轮新计划。
+  const [planBaseline, setPlanBaseline] = useState<PlanPartData | null>(null)
 
   // finish 节点推一条 custom:usage，带回本轮的真实 message.id / duration / usage。
   // useExtension 会保留上一轮的值直到新事件到达，所以用「基线」判断：submit 时把
   // 当前事件记为基线，只有相对基线变化的那一份才算本轮。回写缓存时用它，避免本轮
   // 事件还没到时把上一轮的数字错写到本轮（写错比不显示更糟）。
   const usageEvent = useExtension<UsageExtension>(stream, "usage")
+  const planEvent = useExtension<PlanPartData>(stream, "plan")
+  const livePlanEvent =
+    planEvent !== undefined && planEvent !== planBaseline ? planEvent : null
   const [usageBaseline, setUsageBaseline] = useState<UsageExtension | null>(
     null
   )
@@ -111,9 +117,80 @@ export const useChatMessage = ({
     return result
   }, [historyQuery.data])
 
+  // 历史消息里已经带上的计划 id：流式侧不再重复挂同一份。
+  // 计划轮结束回写缓存后、以及点击「执行/修改」恢复新一轮时，plan 事件还是上
+  // 一轮那个对象（没有重新 submit，不会重置基线），不拦住就会在历史卡片之外
+  // 再渲染一张流式卡片（用户看到两张，刷新后又只剩一张）。
+  const historyPlanIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const message of historyMessage) {
+      const raw = message.additional_kwargs?.plans
+      if (!Array.isArray(raw)) continue
+      for (const plan of raw) {
+        if (
+          typeof plan === "object" &&
+          plan !== null &&
+          typeof (plan as { id?: unknown }).id === "string"
+        ) {
+          ids.add((plan as { id: string }).id)
+        }
+      }
+    }
+    return ids
+  }, [historyMessage])
+
   const streamLiveMessage = useMemo<BaseMessage[]>(() => {
-    return stream.messages.filter((message) => message != null)
-  }, [stream.messages])
+    const messages = stream.messages.filter((message) => message != null)
+    if (!livePlanEvent || historyPlanIds.has(livePlanEvent.id)) return messages
+    // 计划统一挂在最后一条 AI 消息上；clone 不改 stream 原对象。
+    let targetIndex = -1
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (LangchainAIMessage.isInstance(messages[i])) {
+        targetIndex = i
+        break
+      }
+    }
+    if (targetIndex === -1) return messages
+
+    const plansOf = (message: BaseMessage): PlanPartData[] => {
+      const raw = message.additional_kwargs?.plans
+      return Array.isArray(raw) ? (raw as PlanPartData[]) : []
+    }
+    const target = messages[targetIndex] as LangchainAIMessage
+    const targetHas = plansOf(target).some(
+      (plan) => plan.id === livePlanEvent.id
+    )
+    const othersHave = messages.some(
+      (message, index) =>
+        index !== targetIndex &&
+        LangchainAIMessage.isInstance(message) &&
+        plansOf(message).some((plan) => plan.id === livePlanEvent.id)
+    )
+    if (targetHas && !othersHave) return messages
+
+    return messages.map((message, index) => {
+      if (!LangchainAIMessage.isInstance(message)) return message
+      const plans = plansOf(message).filter(
+        (plan) => plan.id !== livePlanEvent.id
+      )
+      if (index === targetIndex && !targetHas) plans.push(livePlanEvent)
+      if (plans.length === plansOf(message).length && index !== targetIndex) {
+        return message
+      }
+      const nextKwargs: Record<string, unknown> = {
+        ...message.additional_kwargs,
+      }
+      if (plans.length > 0) nextKwargs.plans = plans
+      else delete nextKwargs.plans
+      return Object.assign(
+        Object.create(
+          Object.getPrototypeOf(message) as object
+        ) as LangchainAIMessage,
+        message,
+        { additional_kwargs: nextKwargs }
+      )
+    })
+  }, [stream.messages, livePlanEvent, historyPlanIds])
 
   // 引用要稳定：下面的回写 effect 依赖它，否则每次渲染都会重跑。
   const appendChatMessage = useCallback(
@@ -238,6 +315,7 @@ export const useChatMessage = ({
     // 清掉上一轮的 usage：把当前事件记为基线，本轮新事件到达前 liveUsage 为 null；
     // 本轮若在首次模型调用前就中断，后端会发 usage=null，也不会沿用上一轮数字。
     setUsageBaseline(usageEvent ?? null)
+    setPlanBaseline(planEvent ?? null)
     // 记下当前已存在的消息 id，回写时据此只取本轮新增的部分。
     roundBaselineRef.current = new Set(
       stream.messages.flatMap((message) => (message.id ? [message.id] : []))

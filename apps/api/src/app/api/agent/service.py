@@ -23,7 +23,10 @@ from app.agents.node.state import State
 from app.agents.threading.thread_session import get_session
 from app.api.agent.schemas import (
     AnswerRequest,
+    PendingInputResponse,
+    PlanDecisionRequest,
     PlanResponse,
+    QuestionResponse,
     SubscribeParams,
     ToolCallResponse,
 )
@@ -34,7 +37,7 @@ from app.api.sandbox.service import start_sandbox
 # （图状态的数据类，只有 id/user_id 两个注解，不是 ORM 模型）。两边一起 import
 # 时后者会盖掉前者，select(Session.id) 就在一个普通类上取属性，报
 # AttributeError。别名让两个名字互不干扰。
-from app.db.models.plan import Plan, PlanStatus
+from app.db.models.plan import Plan
 from app.db.models.session import Messages, MessageStatus, Role
 from app.db.models.session import Session as SessionModel
 from app.db.models.tool_call import ToolCall
@@ -122,6 +125,10 @@ async def agent_command(
 
     if not req.parts:
         raise HTTPException(status_code=422, detail="parts 不能为空")
+
+    # 上一轮停在 approved 等待计划决策时，用户直接发了新消息：把挂起的计划
+    # 当作丢弃处理并恢复掉 interrupt，避免 checkpoint 里残留挂起状态干扰新 run。
+    await _discard_pending_approval(session, session_id)
 
     state = await _new_message_state(session, session_id, user_id, req)
     run_id = await start_agent_run(state)
@@ -270,14 +277,40 @@ async def _pending_interrupt(session_id: str) -> dict | None:
     return None
 
 
+async def _discard_pending_approval(session: AsyncSession, session_id: str) -> None:
+    """若 checkpoint 挂着计划审批，标为 discarded 并以 discard 决策恢复清掉。"""
+    pending = await _pending_interrupt(session_id)
+    if not pending or pending.get("kind") != "plan_approval":
+        return
+    plan_id = (pending.get("plan") or {}).get("id")
+    if plan_id:
+        plan = await session.scalar(
+            select(Plan).where(Plan.id == plan_id).where(Plan.session_id == session_id)
+        )
+        if plan is not None and plan.status == "pending":
+            plan.status = "discarded"
+            await session.commit()
+    await get_session(session_id).resume_run({"action": "discard", "feedback": ""})
+
+
 async def agent_question(
     session_id: str,
     user_id: int,
     session: AsyncSession,
-) -> dict:
-    """取当前待回答的问题（刷新页面后恢复提问卡片用），没有则返回 null。"""
+) -> QuestionResponse:
+    """取当前挂起的用户输入（ask_user 问题或计划审批），刷新后恢复 UI 用。"""
     await _require_owned_session(session, session_id, user_id)
-    return {"question": await _pending_interrupt(session_id)}
+    pending = await _pending_interrupt(session_id)
+    if pending is None:
+        return QuestionResponse()
+    return QuestionResponse(
+        pending=PendingInputResponse(
+            kind=str(pending.get("kind") or "ask_user"),
+            question_id=pending.get("question_id"),
+            questions=pending.get("questions") or [],
+            plan=pending.get("plan"),
+        )
+    )
 
 
 async def agent_answer(
@@ -286,17 +319,48 @@ async def agent_answer(
     req: AnswerRequest,
     session: AsyncSession,
 ) -> dict:
-    """回答 planAgent 挂起的问题：以 Command(resume=answer) 恢复被中断的图。"""
+    """提交 ask_user 的全部答案：以 Command(resume=answers) 恢复被中断的图。"""
     await _require_owned_session(session, session_id, user_id)
 
     pending = await _pending_interrupt(session_id)
-    if pending is None:
+    if pending is None or pending.get("kind") != "ask_user":
         raise HTTPException(status_code=404, detail="没有待回答的问题")
     if pending.get("question_id") != req.question_id:
         raise HTTPException(status_code=409, detail="问题已过期，请刷新后重试")
 
-    run_id = await get_session(session_id).resume_run(req.answer)
+    run_id = await get_session(session_id).resume_run(
+        {"question_id": req.question_id, "answers": req.answers}
+    )
     return {"answered": True, "run_id": run_id}
+
+
+async def agent_plan_decision(
+    session_id: str,
+    plan_id: str,
+    user_id: int,
+    req: PlanDecisionRequest,
+    session: AsyncSession,
+) -> dict:
+    """对挂起在 approved 节点的计划做决策，以 Command(resume=decision) 恢复图。"""
+    await _require_owned_session(session, session_id, user_id)
+    if req.action not in ("execute", "discard", "revise"):
+        raise HTTPException(
+            status_code=422, detail="action 只能是 execute / discard / revise"
+        )
+    if req.action == "revise" and not req.feedback.strip():
+        raise HTTPException(status_code=422, detail="修改意见不能为空")
+
+    pending = await _pending_interrupt(session_id)
+    if pending is None or pending.get("kind") != "plan_approval":
+        raise HTTPException(status_code=404, detail="没有待决策的计划")
+    plan = pending.get("plan") or {}
+    if plan.get("id") != plan_id:
+        raise HTTPException(status_code=409, detail="计划与当前待决策项不匹配")
+
+    run_id = await get_session(session_id).resume_run(
+        {"action": req.action, "feedback": req.feedback}
+    )
+    return {"decided": True, "run_id": run_id}
 
 
 def _plan_response(plan: Plan) -> PlanResponse:
@@ -324,31 +388,3 @@ async def agent_plans(
         )
     ).all()
     return [_plan_response(plan) for plan in plans]
-
-
-async def agent_plan_status(
-    session_id: str,
-    plan_id: str,
-    user_id: int,
-    status: str,
-    session: AsyncSession,
-) -> PlanResponse:
-    """更新计划状态：executed（执行）或 discarded（丢弃）。"""
-    await _require_owned_session(session, session_id, user_id)
-    if status not in (PlanStatus.executed, PlanStatus.discarded):
-        raise HTTPException(
-            status_code=422, detail="status 只能是 executed 或 discarded"
-        )
-
-    plan = await session.scalar(
-        select(Plan).where(Plan.id == plan_id).where(Plan.session_id == session_id)
-    )
-    if plan is None:
-        raise HTTPException(status_code=404, detail="计划不存在")
-    if plan.status != PlanStatus.pending:
-        raise HTTPException(status_code=409, detail="该计划已被处理")
-
-    plan.status = status
-    await session.commit()
-    await session.refresh(plan)
-    return _plan_response(plan)

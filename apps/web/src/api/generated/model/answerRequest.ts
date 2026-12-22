@@ -4,13 +4,14 @@
  * code-agent-api API
  * OpenAPI spec version: 0.1.0
  */
+import type { AnswerRequestAnswers } from './answerRequestAnswers';
 
 /**
- * `POST /agents/{session_id}/answer` 的请求体：回答 planAgent 的一个问题。
+ * `POST /agents/{session_id}/answer` 的请求体：统一提交 ask_user 的全部答案。
  */
 export interface AnswerRequest {
   /** ask_user 事件里的问题 id */
   question_id: string;
-  /** 用户选择的答案文本 */
-  answer: string;
+  /** 问题 id → 用户选择的答案 */
+  answers: AnswerRequestAnswers;
 }

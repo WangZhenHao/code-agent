@@ -57,6 +57,14 @@ class State(TypedDict):
     # classify 判定出的走向，同时也是路由函数读的依据。
     mode: MessageMode
 
+    # 本轮 planAgent 产出的待审批计划（{id,title,path}）。finish 之后据此决定
+    # 是否进入 approved 断点；没有计划（纯提问/agent 模式）为 None。
+    pending_plan: NotRequired[dict | None]
+
+    # approved 节点恢复后收到的用户决策（{action, feedback?}），路由函数据此
+    # 决定下一步走 planAgent / codeAgent / END。
+    plan_decision: NotRequired[dict | None]
+
     model: str
 
     session: Session

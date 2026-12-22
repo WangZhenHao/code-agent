@@ -6,10 +6,10 @@
  */
 
 /**
- * planAgent 当前挂起等待用户回答的问题。
+ * ask_user 工具提出的单个问题。
  */
-export interface PendingQuestionResponse {
-  question_id: string;
+export interface AskUserQuestion {
+  id: string;
   question: string;
   options?: string[];
   allow_free_text?: boolean;

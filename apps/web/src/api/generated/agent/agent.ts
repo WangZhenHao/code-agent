@@ -29,8 +29,8 @@ import type {
   ChatCreateRequest,
   CommandResponse,
   HTTPValidationError,
+  PlanDecisionRequest,
   PlanResponse,
-  PlanStatusRequest,
   QuestionResponse,
   SubscribeParams,
   ThreadStateResponse,
@@ -486,7 +486,7 @@ export const useThreadAbortAgentsSessionIdAbortPost = <TError = ErrorType<HTTPVa
       return useMutation(getThreadAbortAgentsSessionIdAbortPostMutationOptions(options), queryClient);
     }
     /**
- * 取当前挂起的提问（刷新页面后恢复提问卡片）。
+ * 取当前挂起的用户输入（提问或计划审批，刷新后恢复 UI）。
  * @summary Thread Question
  */
 export const threadQuestionAgentsSessionIdQuestionGet = (
@@ -741,21 +741,21 @@ export function useThreadPlansAgentsSessionIdPlansGet<TData = Awaited<ReturnType
 
 
 /**
- * 用户对计划做决策：executed（执行）或 discarded（丢弃）。
- * @summary Thread Plan Status
+ * 对挂起在 approved 节点的计划做决策（执行 / 丢弃 / 修改意见），恢复图继续。
+ * @summary Thread Plan Decision
  */
-export const threadPlanStatusAgentsSessionIdPlansPlanIdStatusPost = (
+export const threadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPost = (
     sessionId: string,
     planId: string,
-    planStatusRequest: BodyType<PlanStatusRequest>,
+    planDecisionRequest: BodyType<PlanDecisionRequest>,
  options?: SecondParameter<typeof customInstance>,signal?: AbortSignal
 ) => {
 
 
-      return customInstance<PlanResponse>(
-      {url: `/agents/${sessionId}/plans/${planId}/status`, method: 'POST',
+      return customInstance<unknown>(
+      {url: `/agents/${sessionId}/plans/${planId}/decision`, method: 'POST',
       headers: {'Content-Type': 'application/json', },
-      data: planStatusRequest, signal
+      data: planDecisionRequest, signal
     },
       options);
     }
@@ -763,13 +763,13 @@ export const threadPlanStatusAgentsSessionIdPlansPlanIdStatusPost = (
 
 
 
-export const getThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationKey = () => ['threadPlanStatusAgentsSessionIdPlansPlanIdStatusPost'] as const;
+export const getThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationKey = () => ['threadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPost'] as const;
 
-export const getThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationOptions = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof threadPlanStatusAgentsSessionIdPlansPlanIdStatusPost>>, TError,ThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationVariables, TContext>, request?: SecondParameter<typeof customInstance>}
-): UseMutationOptions<Awaited<ReturnType<typeof threadPlanStatusAgentsSessionIdPlansPlanIdStatusPost>>, TError,ThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationVariables, TContext> => {
+export const getThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationOptions = <TError = ErrorType<HTTPValidationError>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof threadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPost>>, TError,ThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationVariables, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof threadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPost>>, TError,ThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationVariables, TContext> => {
 
-const mutationKey = getThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationKey();
+const mutationKey = getThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationKey();
 const {mutation: mutationOptions, request: requestOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
@@ -779,10 +779,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof threadPlanStatusAgentsSessionIdPlansPlanIdStatusPost>>, ThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationVariables> = (props) => {
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof threadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPost>>, ThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationVariables> = (props) => {
           const {sessionId,planId,data} = props ?? {};
 
-          return  threadPlanStatusAgentsSessionIdPlansPlanIdStatusPost(sessionId,planId,data,requestOptions)
+          return  threadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPost(sessionId,planId,data,requestOptions)
         }
 
 
@@ -792,23 +792,23 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
   return  { mutationFn, ...mutationOptions }}
 
-    export type ThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationResult = NonNullable<Awaited<ReturnType<typeof threadPlanStatusAgentsSessionIdPlansPlanIdStatusPost>>>
-    export type ThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationBody = BodyType<PlanStatusRequest>
-    export type ThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationError = ErrorType<HTTPValidationError>
-    export type ThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationVariables = {sessionId: string;planId: string;data: BodyType<PlanStatusRequest>}
+    export type ThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationResult = NonNullable<Awaited<ReturnType<typeof threadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPost>>>
+    export type ThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationBody = BodyType<PlanDecisionRequest>
+    export type ThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationError = ErrorType<HTTPValidationError>
+    export type ThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationVariables = {sessionId: string;planId: string;data: BodyType<PlanDecisionRequest>}
 
     /**
- * @summary Thread Plan Status
+ * @summary Thread Plan Decision
  */
-export const useThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPost = <TError = ErrorType<HTTPValidationError>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof threadPlanStatusAgentsSessionIdPlansPlanIdStatusPost>>, TError,ThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationVariables, TContext>, request?: SecondParameter<typeof customInstance>}
+export const useThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPost = <TError = ErrorType<HTTPValidationError>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof threadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPost>>, TError,ThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationVariables, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
-        Awaited<ReturnType<typeof threadPlanStatusAgentsSessionIdPlansPlanIdStatusPost>>,
+        Awaited<ReturnType<typeof threadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPost>>,
         TError,
-        ThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationVariables,
+        ThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationVariables,
         TContext
       > => {
-      return useMutation(getThreadPlanStatusAgentsSessionIdPlansPlanIdStatusPostMutationOptions(options), queryClient);
+      return useMutation(getThreadPlanDecisionAgentsSessionIdPlansPlanIdDecisionPostMutationOptions(options), queryClient);
     }
     /**
  * 中止该会话正在跑的轮次（旧路径，保留给已发布的调用方）。

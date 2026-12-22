@@ -15,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from app.agents.memory.checkpointer import get_checkpointer
+from app.agents.node.approved import approved
 from app.agents.node.classify import classify
 from app.agents.node.code_agent import code_agent
 from app.agents.node.finish import finish
@@ -38,6 +39,23 @@ def route_after_classify(state: State) -> MessageMode:
     return MessageMode.plan
 
 
+def route_after_finish(state: State) -> str:
+    """finish 之后：有待审批计划去 approved 断点，否则结束。"""
+    if state.get("pending_plan"):
+        return "approved"
+    return END
+
+
+def route_after_approved(state: State) -> str:
+    """approved 恢复后的路由：按用户决策走 codeAgent / planAgent / END。"""
+    action = (state.get("plan_decision") or {}).get("action")
+    if action == "execute":
+        return "codeAgent"
+    if action == "revise":
+        return "planAgent"
+    return END
+
+
 def build_graph(checkpointer: BaseCheckpointSaver | None = None):
     """组装并编译主图。
 
@@ -55,6 +73,7 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None):
     builder.add_node("classify", classify)
     builder.add_node("planAgent", plan_agent)
     builder.add_node("codeAgent", code_agent)
+    builder.add_node("approved", approved)
     builder.add_node("finish", finish)
 
     builder.add_edge(START, "classify")
@@ -72,7 +91,20 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None):
     # 两条分支在这里汇聚。
     builder.add_edge("planAgent", "finish")
     builder.add_edge("codeAgent", "finish")
-    builder.add_edge("finish", END)
+
+    # finish 之后：planAgent 产出了计划就去 approved 断点挂起等用户决策，
+    # 否则（纯提问 / agent 执行完）直接结束。
+    builder.add_conditional_edges(
+        "finish",
+        route_after_finish,
+        {"approved": "approved", END: END},
+    )
+    # approved 恢复后按决策路由：执行 → codeAgent，修改 → planAgent，丢弃 → END。
+    builder.add_conditional_edges(
+        "approved",
+        route_after_approved,
+        {"codeAgent": "codeAgent", "planAgent": "planAgent", END: END},
+    )
 
     return builder.compile(checkpointer=checkpointer)
 

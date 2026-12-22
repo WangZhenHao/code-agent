@@ -18,8 +18,8 @@ from app.api.agent.schemas import (
     AbortResponse,
     AnswerRequest,
     CommandResponse,
+    PlanDecisionRequest,
     PlanResponse,
-    PlanStatusRequest,
     QuestionResponse,
     SubscribeParams,
     ThreadStateResponse,
@@ -29,7 +29,7 @@ from app.api.agent.service import (
     agent_abort,
     agent_answer,
     agent_command,
-    agent_plan_status,
+    agent_plan_decision,
     agent_plans,
     agent_question,
     agent_stream_events,
@@ -159,7 +159,7 @@ async def thread_question(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
-    """取当前挂起的提问（刷新页面后恢复提问卡片）。"""
+    """取当前挂起的用户输入（提问或计划审批，刷新后恢复 UI）。"""
     return await agent_question(session_id=session_id, user_id=user.id, session=session)
 
 
@@ -186,20 +186,20 @@ async def thread_plans(
     return await agent_plans(session_id=session_id, user_id=user.id, session=session)
 
 
-@router.post("/{session_id}/plans/{plan_id}/status", response_model=PlanResponse)
-async def thread_plan_status(
+@router.post("/{session_id}/plans/{plan_id}/decision")
+async def thread_plan_decision(
     session_id: str,
     plan_id: str,
-    req: PlanStatusRequest,
+    req: PlanDecisionRequest,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
-    """用户对计划做决策：executed（执行）或 discarded（丢弃）。"""
-    return await agent_plan_status(
+    """对挂起在 approved 节点的计划做决策（执行 / 丢弃 / 修改意见），恢复图继续。"""
+    return await agent_plan_decision(
         session_id=session_id,
         plan_id=plan_id,
         user_id=user.id,
-        status=req.status,
+        req=req,
         session=session,
     )
 

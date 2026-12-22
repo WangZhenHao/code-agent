@@ -77,7 +77,7 @@ class _FakeThreadSession:
 
 
 class AskUserToolTestCase(unittest.IsolatedAsyncioTestCase):
-    async def test_ask_user_emits_event_and_interrupts(self):
+    async def test_ask_user_emits_batch_event_and_interrupts(self):
         thread = _FakeThreadSession()
         with (
             mock.patch(
@@ -98,9 +98,19 @@ class AskUserToolTestCase(unittest.IsolatedAsyncioTestCase):
                         "type": "tool_call",
                         "id": "call_q1",
                         "args": {
-                            "question": "用哪个框架？",
-                            "options": ["Next.js", "Vue"],
-                            "allow_free_text": True,
+                            "questions": [
+                                {
+                                    "id": "q1",
+                                    "question": "用哪个框架？",
+                                    "options": ["Next.js", "Vue"],
+                                    "allow_free_text": True,
+                                },
+                                {
+                                    "id": "q2",
+                                    "question": "要不要登录？",
+                                    "options": ["要", "不要"],
+                                },
+                            ]
                         },
                     }
                 )
@@ -109,9 +119,13 @@ class AskUserToolTestCase(unittest.IsolatedAsyncioTestCase):
         payload = thread.events[0]["params"]["data"]["payload"]
         # question_id 取 tool_call_id：恢复重跑时保持同一个 id，前端据此去重
         self.assertEqual(payload["question_id"], "call_q1")
-        self.assertEqual(payload["question"], "用哪个框架？")
-        self.assertEqual(payload["options"], ["Next.js", "Vue"])
-        self.assertTrue(payload["allow_free_text"])
+        self.assertEqual(payload["kind"], "ask_user")
+        self.assertEqual(len(payload["questions"]), 2)
+        self.assertEqual(payload["questions"][0]["id"], "q1")
+        self.assertEqual(payload["questions"][0]["options"], ["Next.js", "Vue"])
+        self.assertTrue(payload["questions"][0]["allow_free_text"])
+        self.assertEqual(payload["questions"][1]["question"], "要不要登录？")
+        self.assertTrue(payload["questions"][1]["allow_free_text"])
         fake_interrupt.assert_called_once()
 
 

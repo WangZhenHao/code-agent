@@ -120,10 +120,12 @@ class ToolCallResponse(BaseModel):
 
 
 class AnswerRequest(BaseModel):
-    """`POST /agents/{session_id}/answer` 的请求体：回答 planAgent 的一个问题。"""
+    """`POST /agents/{session_id}/answer` 的请求体：统一提交 ask_user 的全部答案。"""
 
     question_id: str = Field(description="ask_user 事件里的问题 id")
-    answer: str = Field(description="用户选择的答案文本")
+    answers: dict[str, str] = Field(
+        description="问题 id → 用户选择的答案", examples=[{"q1": "Next.js"}]
+    )
 
 
 class PlanResponse(BaseModel):
@@ -138,26 +140,37 @@ class PlanResponse(BaseModel):
     created_at: str | None = Field(default=None)
 
 
-class PlanStatusRequest(BaseModel):
-    """`POST /agents/{session_id}/plans/{plan_id}/status` 的请求体。"""
+class PlanDecisionRequest(BaseModel):
+    """`POST /agents/{session_id}/plans/{plan_id}/decision` 的请求体。"""
 
-    status: str = Field(
-        description="目标状态：executed 或 discarded", examples=["executed"]
+    action: str = Field(
+        description="决策：execute（执行）/ discard（丢弃）/ revise（修改意见重新生成）",
+        examples=["execute"],
     )
+    feedback: str = Field(default="", description="revise 时的修改意见")
 
 
-class PendingQuestionResponse(BaseModel):
-    """planAgent 当前挂起等待用户回答的问题。"""
+class AskUserQuestion(BaseModel):
+    """ask_user 工具提出的单个问题。"""
 
-    question_id: str
+    id: str
     question: str
     options: list[str] = Field(default_factory=list)
     allow_free_text: bool = True
 
 
+class PendingInputResponse(BaseModel):
+    """当前挂在 checkpoint 里、等待用户输入的内容（ask_user 或计划审批）。"""
+
+    kind: str = Field(description="ask_user 或 plan_approval")
+    question_id: str | None = Field(default=None)
+    questions: list[AskUserQuestion] = Field(default_factory=list)
+    plan: dict | None = Field(default=None)
+
+
 class QuestionResponse(BaseModel):
     """`GET /agents/{session_id}/question` 的响应。"""
 
-    question: PendingQuestionResponse | None = Field(
-        default=None, description="当前待回答的问题；没有时为 null"
+    pending: PendingInputResponse | None = Field(
+        default=None, description="当前待用户输入；没有时为 null"
     )
