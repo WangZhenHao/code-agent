@@ -292,7 +292,7 @@ class ToolTestCase(unittest.TestCase):
         # 直接写死期望的名字集合，不从源码里导入任何"只读工具清单"常量：
         # 那样常量一改断言就跟着变，等于没测。这里要的正是"改动了就得有测试红"。
         names = {t.name for t in create_tools(FakeSandbox(self.base), MessageMode.plan)}
-        self.assertEqual(names, {"bash", "read_file", "glob", "grep", "read_skill"})
+        self.assertEqual(names, {"bash", "read_file", "glob", "grep"})
 
     def test_plan_mode_has_no_write_tools(self):
         names = {t.name for t in create_tools(FakeSandbox(self.base), MessageMode.plan)}
@@ -426,10 +426,11 @@ class SkillToolTestCase(unittest.TestCase):
 
     # --- 提示词 -----------------------------------------------------------
 
-    def test_system_prompt_embeds_skill_list(self):
+    def test_system_prompt_does_not_embed_skill_list(self):
+        # 技能包已从工具集中移除，提示词里不应再引导模型调用 read_skill。
         prompt = generate_system_prompt("/workspace", MessageMode.agent, "")
-        self.assertIn("**frontend-design**", prompt)
-        self.assertIn("Guidance for distinctive visual design.", prompt)
+        self.assertNotIn("read_skill", prompt)
+        self.assertNotIn("**frontend-design**", prompt)
 
 
 if __name__ == "__main__":

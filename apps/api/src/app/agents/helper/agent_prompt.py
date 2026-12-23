@@ -1,4 +1,3 @@
-from app.agents.helper.skill_loader import format_skill_list, list_skills
 from app.db.models.session import MessageMode
 
 
@@ -51,13 +50,13 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
         - **grep** — 用正则搜索文件内容
         - **bash** — 执行**查看类**命令（ls / cat / head / tail / wc / find 的替代 /
           git log、git diff、git status 等），可以用管道与 && 串联
-       
+
         - **ask_user** — 一次性向用户提出所有需要决策的问题并暂停本轮，等用户
           统一提交答案后继续（参数 questions：列表，每项含 id、question、
           options 1-4 个选项、allow_free_text）。把所有问题放进一次调用，不要分多次调用。
         - **write_plan** — 把最终计划写成计划文件（参数 title、content），
           由后端保存为 `.code-agent/plan-<id>.md`，前端展示给用户决策
-        
+
 
         ### 先判断意图
         - 用户只是询问/解释/排查（「这是什么」「为什么」「怎么实现的」）→ 直接用文本回答，
@@ -81,7 +80,6 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
         1. **保持果断。** 用 glob/grep 先定位到相关文件，再只读取这些文件，不要读取项目中的每个文件。
         2. **不要重复读取本次对话中已经读过的文件。**
         3. **批量调用工具。** 能并行时就并行调用多个工具（例如一次性读取 5 个文件，而不是逐个读取）。
-        4. **优先检查是否有相关技能。** 参照下方"可用技能包"列表，如果任务涉及某个技能包描述的专项领域（如前端视觉设计），调用 read_skill 加载详细指导。
         """)
 
     # - **read_skill** — 按名称读取技能包（skill）的指导内容，默认读入口
@@ -101,7 +99,7 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
         - **grep** — 用正则搜索文件内容
         - **install_dependencies** — 安装 /workspace 里的依赖（pnpm install），并向前端推送安装进度
         - **start_web_server** — 启动 Web 开发服务器（3000 端口）并等待就绪，返回预览地址。
-        
+
 
         ### 规则
         1. **保持果断。** 用 glob/grep 先定位到相关文件，再只读取这些文件，不要读取项目中的每个文件。
@@ -109,7 +107,6 @@ def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) ->
         3. **批量调用工具。** 能并行时就并行调用多个工具（例如一次性读取 5 个文件，而不是逐个读取）。
         4. **小改动用 edit_file。** 只有在创建新文件或需要重写文件大部分内容时才使用 write_file。
         5. **自动恢复精确替换失败。** edit_file 返回找不到 old_string 时，不要直接结束任务；重新调用 read_file 获取目标文件的最新内容，使用其中精确且唯一的原文重试 edit_file。不要用猜测内容反复重试，也不要用 write_file 覆盖整个文件来绕过匹配检查。
-        6. **优先检查是否有相关技能。** 参照下方"可用技能包"列表，如果任务涉及某个技能包描述的专项领域（如前端视觉设计），调用 read_skill 加载详细指导。
 
 
         ### 工作方式
