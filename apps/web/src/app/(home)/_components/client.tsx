@@ -7,17 +7,13 @@ import { SiteHeader } from "./site-header"
 import { CapabilitySection } from "./capability-section"
 import SectionRow from "./section-row"
 import { useAgentChatStore } from "@/store/agent-chat"
-import { useUserStore } from "@/store/user"
 import { LoginDialog, type LoginDialogRef } from "./login"
 
 export function Client() {
   const loginRef = React.useRef<LoginDialogRef>(null)
   const { prompt, setPrompt } = useAgentChatStore((state) => state)
-  const { user } = useUserStore((state) => state)
   const onSubmitHandle = () => {
-    if (!user) {
-      loginRef.current?.open()
-    }
+    loginRef.current?.open()
   }
 
   return (
