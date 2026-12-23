@@ -173,6 +173,9 @@ class StartAgentRunTestCase(unittest.IsolatedAsyncioTestCase):
         self._stack = patched(
             start_sandbox=mock.AsyncMock(return_value=self.sandbox),
             get_session=fake_get_session,
+            # agent_command 会先查 checkpoint 里有没有挂起的计划审批；离线测试
+            # 不连 Postgres，直接按没有挂起处理。
+            _pending_interrupt=mock.AsyncMock(return_value=None),
         )
         self.addCleanup(stop_all, self._stack)
 
@@ -203,6 +206,9 @@ class AgentCommandTestCase(unittest.IsolatedAsyncioTestCase):
         self._stack = patched(
             start_sandbox=mock.AsyncMock(return_value=self.sandbox),
             get_session=fake_get_session,
+            # agent_command 会先查 checkpoint 里有没有挂起的计划审批；离线测试
+            # 不连 Postgres，直接按没有挂起处理。
+            _pending_interrupt=mock.AsyncMock(return_value=None),
         )
         self.addCleanup(stop_all, self._stack)
 
