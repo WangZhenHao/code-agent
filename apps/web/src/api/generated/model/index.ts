@@ -6,6 +6,9 @@
  */
 
 export * from './abortResponse';
+export * from './answerRequest';
+export * from './answerRequestAnswers';
+export * from './askUserQuestion';
 export * from './audioContentBlock';
 export * from './audioContentBlockExtras';
 export * from './chatCreateRequest';
@@ -37,10 +40,15 @@ export * from './nonStandardAnnotation';
 export * from './nonStandardAnnotationValue';
 export * from './nonStandardContentBlock';
 export * from './nonStandardContentBlockValue';
+export * from './pendingInputResponse';
+export * from './pendingInputResponsePlan';
 export * from './plainTextContentBlock';
 export * from './plainTextContentBlockExtras';
+export * from './planDecisionRequest';
+export * from './planResponse';
 export * from './platform';
 export * from './publicStatus';
+export * from './questionResponse';
 export * from './reasoningContentBlock';
 export * from './reasoningContentBlockExtras';
 export * from './refusalContentBlock';

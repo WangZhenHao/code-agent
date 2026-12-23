@@ -89,7 +89,7 @@ def build_tools(sandbox: SandboxLike) -> list[BaseTool]:
         build_edit_file_tool(sandbox),
         build_glob_tool(sandbox),
         build_grep_tool(sandbox),
-        build_read_skill_tool(),
+        # build_read_skill_tool(),
     ]
 
 
@@ -115,6 +115,6 @@ def create_tools(sandbox: SandboxLike, mode: MessageMode) -> list[BaseTool]:
             build_read_file_tool(sandbox),
             build_glob_tool(sandbox),
             build_grep_tool(sandbox),
-            build_read_skill_tool(),
+            # build_read_skill_tool(),
         ]
     return build_tools(sandbox)

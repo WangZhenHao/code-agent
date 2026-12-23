@@ -6,10 +6,11 @@ plan 模式原本不给 bash，调研时不够用：`git log` 看提交历史、
 `ls` 看目录全貌，只读工具（read_file/glob/grep）都覆盖不到。但直接把 bash
 给过去，模型就有机会在用户还没审阅计划时把代码改了——plan 也就白做了。
 
-所以这里做一道**命令白名单**：把一条命令按 `|` / `&&` / `||` 切段，每段的
+所以这里只做**命令白名单**：把一条命令按 `|` / `&&` / `||` 切段，每段的
 首个命令必须在这张表里；表里没有的一律拒，并把拒因当普通文本回给模型。
-用白名单而不是黑名单，是因为黑名单的漏面太大——`python -c "open('a','w')"`、
-`tar -xf`、`git stash`、`curl -o` 每一个都要单独想，漏一个就是一次真实的破坏。
+不另配黑名单——用白名单而不是黑名单，是因为黑名单的漏面太大：
+`python -c "open('a','w')"`、`tar -xf`、`git stash`、`curl -o` 每一个都要
+单独想，漏一个就是一次真实的破坏。
 
 ## ⚠️ 这不是安全边界
 
@@ -33,7 +34,6 @@ from __future__ import annotations
 import shlex
 
 __all__ = [
-    "DENIED_COMMANDS",
     "GIT_READ_ONLY_SUBCOMMANDS",
     "READ_ONLY_COMMANDS",
     "check_readonly_command",
@@ -41,47 +41,25 @@ __all__ = [
 
 
 # 只读白名单。表里的命令都只是"看"，不改文件也不改仓库状态。
-#
-# 刻意**不**收录的几类（不是遗漏，是决定）：
-#   - 转发器：bash/sh/env/xargs/command —— 它们能把任意命令藏在参数里，
-#     校验第一段等于没校验；
-#   - 解释器：python/node/uv/npm/pip/make —— 一行 `-c` 就能写文件；
-#   - 改状态的：rm/mv/cp/dd/tee/truncate/install/ln/tar/curl/wget...
-#   - `find`：`-exec` / `-delete` 就在它自己的参数里，而按条件找文件
-#     本来就是 glob 工具的活。
+# 表里没有的一律拒；`find` 由 GUARDED_FLAGS 挡掉 -exec / -delete 这类写法，
+# `git` 只在子命令命中 GIT_READ_ONLY_SUBCOMMANDS 时放行。
 READ_ONLY_COMMANDS: frozenset[str] = frozenset(
     {
         "ls",
         "cat",
+        "echo",
+        "pwd",
         "head",
         "tail",
-        "nl",
+        "grep",
+        "find",
         "wc",
-        "file",
-        "stat",
-        "tree",
-        "du",
-        "pwd",
-        "echo",
-        "printf",
-        "diff",
-        "sort",
-        "uniq",
-        "cut",
-        "tr",
-        "basename",
-        "dirname",
-        "realpath",
-        "readlink",
         "which",
-        "date",
-        "xxd",
-        "od",
-        "strings",
-        "less",
-        "more",
-        "jq",
-        "git",  # 只在子命令也命中 GIT_READ_ONLY_SUBCOMMANDS 时放行
+        "diff",
+        "stat",
+        "du",
+        "cd",
+        "git",
     }
 )
 
@@ -105,75 +83,6 @@ GIT_READ_ONLY_SUBCOMMANDS: frozenset[str] = frozenset(
         "ls-files",
         "ls-tree",
         "show-ref",
-    }
-)
-
-# 黑名单只用于**给出更清楚的报错**：命中它说明这是个明确写操作，
-# 可以直接说"这是写操作"，而不是笼统地说"不在白名单里"。
-# 判定逻辑不依赖这张表——不在 READ_ONLY_COMMANDS 里的一律拒。
-DENIED_COMMANDS: frozenset[str] = frozenset(
-    {
-        "rm",
-        "mv",
-        "cp",
-        "dd",
-        "chmod",
-        "chown",
-        "chgrp",
-        "mkdir",
-        "rmdir",
-        "touch",
-        "ln",
-        "tee",
-        "truncate",
-        "install",
-        "rsync",
-        "tar",
-        "zip",
-        "unzip",
-        "gzip",
-        "gunzip",
-        "curl",
-        "wget",
-        "scp",
-        "ssh",
-        "git",
-        "npm",
-        "npx",
-        "pnpm",
-        "yarn",
-        "pip",
-        "uv",
-        "make",
-        "python",
-        "python3",
-        "node",
-        "deno",
-        "bun",
-        "perl",
-        "ruby",
-        "php",
-        "bash",
-        "sh",
-        "zsh",
-        "dash",
-        "env",
-        "xargs",
-        "sudo",
-        "su",
-        "doas",
-        "find",
-        "command",
-        "exec",
-        "eval",
-        "source",
-        "setpriv",
-        "nohup",
-        "crontab",
-        "systemctl",
-        "service",
-        "kill",
-        "pkill",
     }
 )
 
@@ -328,15 +237,10 @@ def _check_one(command_name: str, segment: list[str]) -> str | None:
             return _check_git(segment)
         return None
 
-    if command_name in DENIED_COMMANDS:
-        return (
-            f"错误：plan 模式不允许「{command_name}」（这是写操作）。"
-            "plan 模式只能用查看类命令，先把计划写出来交给用户审阅。"
-        )
-
     return (
         f"错误：plan 模式不允许「{command_name}」（不在只读白名单里）。"
-        "只读命令见系统提示；按条件找文件请改用 glob / grep 工具。"
+        "plan 模式只能用查看类命令，先把计划写出来交给用户审阅；"
+        "按条件找文件请改用 glob / grep 工具。"
     )
 
 

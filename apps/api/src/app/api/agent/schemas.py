@@ -117,3 +117,60 @@ class ToolCallResponse(BaseModel):
         description="工具返回文本；running 或 interrupted 时可能为空",
         examples=["README.md\nsrc\n"],
     )
+
+
+class AnswerRequest(BaseModel):
+    """`POST /agents/{session_id}/answer` 的请求体：统一提交 ask_user 的全部答案。"""
+
+    question_id: str = Field(description="ask_user 事件里的问题 id")
+    answers: dict[str, str] = Field(
+        description="问题 id → 用户选择的答案", examples=[{"q1": "Next.js"}]
+    )
+
+
+class PlanResponse(BaseModel):
+    """一份计划的快照。"""
+
+    id: str
+    title: str
+    path: str = Field(description="沙箱内相对路径，如 .code-agent/plan-xxx.md")
+    content: str = Field(description="计划 markdown 正文")
+    status: str = Field(description="pending / executed / discarded")
+    parent_id: str | None = Field(default=None)
+    created_at: str | None = Field(default=None)
+
+
+class PlanDecisionRequest(BaseModel):
+    """`POST /agents/{session_id}/plans/{plan_id}/decision` 的请求体。"""
+
+    action: str = Field(
+        description="决策：execute（执行）/ discard（丢弃）/ revise（修改意见重新生成）",
+        examples=["execute"],
+    )
+    feedback: str = Field(default="", description="revise 时的修改意见")
+
+
+class AskUserQuestion(BaseModel):
+    """ask_user 工具提出的单个问题。"""
+
+    id: str
+    question: str
+    options: list[str] = Field(default_factory=list)
+    allow_free_text: bool = True
+
+
+class PendingInputResponse(BaseModel):
+    """当前挂在 checkpoint 里、等待用户输入的内容（ask_user 或计划审批）。"""
+
+    kind: str = Field(description="ask_user 或 plan_approval")
+    question_id: str | None = Field(default=None)
+    questions: list[AskUserQuestion] = Field(default_factory=list)
+    plan: dict | None = Field(default=None)
+
+
+class QuestionResponse(BaseModel):
+    """`GET /agents/{session_id}/question` 的响应。"""
+
+    pending: PendingInputResponse | None = Field(
+        default=None, description="当前待用户输入；没有时为 null"
+    )

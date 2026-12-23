@@ -16,14 +16,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.agent.schemas import (
     AbortResponse,
+    AnswerRequest,
     CommandResponse,
+    PlanDecisionRequest,
+    PlanResponse,
+    QuestionResponse,
     SubscribeParams,
     ThreadStateResponse,
     ToolCallResponse,
 )
 from app.api.agent.service import (
     agent_abort,
+    agent_answer,
     agent_command,
+    agent_plan_decision,
+    agent_plans,
+    agent_question,
     agent_stream_events,
     agent_thread_state,
     agent_tool_call,
@@ -143,6 +151,57 @@ async def thread_abort(
     周期正常。
     """
     return await agent_abort(session_id=session_id, user_id=user.id, session=session)
+
+
+@router.get("/{session_id}/question", response_model=QuestionResponse)
+async def thread_question(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """取当前挂起的用户输入（提问或计划审批，刷新后恢复 UI）。"""
+    return await agent_question(session_id=session_id, user_id=user.id, session=session)
+
+
+@router.post("/{session_id}/answer")
+async def thread_answer(
+    session_id: str,
+    req: AnswerRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """回答 planAgent 通过 ask_user 提出的问题，恢复挂起的那一轮 run。"""
+    return await agent_answer(
+        session_id=session_id, user_id=user.id, req=req, session=session
+    )
+
+
+@router.get("/{session_id}/plans", response_model=list[PlanResponse])
+async def thread_plans(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """列出该会话的所有计划（plan 卡片用它同步最新状态）。"""
+    return await agent_plans(session_id=session_id, user_id=user.id, session=session)
+
+
+@router.post("/{session_id}/plans/{plan_id}/decision")
+async def thread_plan_decision(
+    session_id: str,
+    plan_id: str,
+    req: PlanDecisionRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """对挂起在 approved 节点的计划做决策（执行 / 丢弃 / 修改意见），恢复图继续。"""
+    return await agent_plan_decision(
+        session_id=session_id,
+        plan_id=plan_id,
+        user_id=user.id,
+        req=req,
+        session=session,
+    )
 
 
 # ── 旧路径 ───────────────────────────────────────────────────────────────

@@ -41,6 +41,7 @@ from langchain.agents.middleware.internal_call_transformer import (
 )
 from langchain_core._api import LangChainBetaWarning
 from langgraph.stream import CustomTransformer
+from langgraph.types import Command
 
 from app.agents.helper.abort_agent import register, signal_abort, unregister
 from app.agents.node.state import State
@@ -107,6 +108,8 @@ class ThreadSession:
         self._run_id: str | None = None
         # 当前缓冲来自哪一轮。延迟清理时据此判断缓冲是否已经被新一轮接管。
         self._buffer_run_id: str | None = None
+        # cancel() 命中「停在 interrupt 上」时置位：下一次 resume 起跑后立即按中止处理。
+        self._abort_on_resume = False
 
     # ── 事件分发 ───────────────────────────────────────────────────────────
 
@@ -166,6 +169,19 @@ class ThreadSession:
 
         不 await run 本身：`/commands` 要在第一个事件产生前就返回 JSON 确认。
         """
+        return self._spawn_run(state)
+
+    async def resume_run(self, value: Any) -> str:
+        """恢复被 `interrupt()` 挂起的 run：`Command(resume=value)` 续跑。
+
+        和 start_run 一样起一个后台 task、清缓冲、重新登记 abort 上下文；区别是
+        传给图的输入是 Command 而不是新的 state，图从 checkpoint 里挂起的那个
+        节点继续（见 tools/plan.py 的 ask_user / node/approved.py）。value 可以是
+        任意可序列化值：ask_user 传答案 dict，approved 传决策 dict。
+        """
+        return self._spawn_run(Command(resume=value))
+
+    def _spawn_run(self, graph_input: State | Command) -> str:
         run_id = str(uuid.uuid4())
 
         # 同线程已有 run：先让它收手再起新的，但**不等它**——旧 run 可能还要
@@ -179,7 +195,7 @@ class ThreadSession:
             signal_abort(self._thread_id)
 
         self._run_id = run_id
-        task = asyncio.create_task(self._run_sequenced(state, run_id, old_task))
+        task = asyncio.create_task(self._run_sequenced(graph_input, run_id, old_task))
         self._run_task = task
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
@@ -187,7 +203,7 @@ class ThreadSession:
 
     async def _run_sequenced(
         self,
-        state: State,
+        graph_input: State | Command,
         run_id: str,
         old_task: asyncio.Task[None] | None,
     ) -> None:
@@ -209,9 +225,9 @@ class ThreadSession:
         self._buffer_bytes = 0
         self._buffer_run_id = run_id
 
-        await self._run(state, run_id)
+        await self._run(graph_input, run_id)
 
-    async def _run(self, state: State, run_id: str) -> None:
+    async def _run(self, graph_input: State | Command, run_id: str) -> None:
         """跑图并把 v3 协议事件逐条发出去。"""
         # 延迟导入：thread_session 会被 helper 的 __init__ 间接导入，而
         # graphs → node → code_agent → helper 这条链会绕回来。
@@ -223,6 +239,12 @@ class ThreadSession:
         # run_agent_with_abort 通过 run_registry 拿 RunContext 赛跑 abort 信号，
         # 没登记时它会退化成纯 await——中止功能静默失效。
         run_ctx = register(thread_id)
+        if self._abort_on_resume:
+            # cancel() 在挂起状态上按了中止：恢复出来的这一轮立刻判中止，
+            # 让 plan_agent 走 abort_update、finish 落 interrupted。
+            self._abort_on_resume = False
+            run_ctx.aborted = True
+            run_ctx.abort.set()
 
         terminal: str | None = None
         # 每轮独立的缩小器状态，不能挂在 session 上：下一轮的 lc 消息 id
@@ -246,10 +268,14 @@ class ThreadSession:
             # 赛跑一开始就判输、finish 也写成 interrupted——表现是「新消息发出去了
             # 但一个字都不回」。必须在 astream_events **之前**写：之后写会与正在
             # 跑的 run 抢同一份 checkpoint。
-            await graph.aupdate_state(
-                {"configurable": {"thread_id": thread_id}},
-                {"aborted": False},
-            )
+            #
+            # 恢复（Command）路径不能写：此时 checkpoint 里有挂起的 interrupt，
+            # aupdate_state 会打断/污染挂起状态。恢复的轮次本来也不该带 aborted。
+            if not isinstance(graph_input, Command):
+                await graph.aupdate_state(
+                    {"configurable": {"thread_id": thread_id}},
+                    {"aborted": False},
+                )
 
             self._emit_lifecycle("running")
 
@@ -262,7 +288,7 @@ class ThreadSession:
                 # v3 的 astream_events 是**协程**，返回 AsyncGraphRunStream；
                 # 不 await 会得到 coroutine，`async for` 直接 TypeError。
                 run = await graph.astream_events(
-                    state,
+                    graph_input,
                     {"configurable": {"thread_id": thread_id}},
                     version="v3",
                     # 摘要中间件发起的模型调用带 `lc_internal_call` 标记。父图的流
@@ -424,9 +450,27 @@ class ThreadSession:
     # ── 取消 ───────────────────────────────────────────────────────────────
 
     async def cancel(self) -> bool:
-        """请求中止本线程的 run。返回「确实有 run 在跑」。"""
+        """请求中止本线程的 run。返回「确实有 run 在跑（或挂起的问题被取消）」。
+
+        停在 ask_user interrupt 上的线程没有正在跑的 run，signal_abort 找不到人；
+        这时以 Command(resume=...) 恢复一次并立刻判中止，把图推到 finish 落
+        interrupted，避免线程永远挂在待回答状态。
+        """
         signal_abort(self._thread_id)
-        return self._run_task is not None and not self._run_task.done()
+        if self._run_task is not None and not self._run_task.done():
+            return True
+
+        from app.agents.graphs import get_graph
+
+        graph = await get_graph()
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": self._thread_id}}
+        )
+        if not snapshot.interrupts:
+            return False
+        self._abort_on_resume = True
+        await self.resume_run("用户已中止本轮")
+        return True
 
 
 # thread_id -> ThreadSession。进程内单例表；空闲且无订阅者的会话会被

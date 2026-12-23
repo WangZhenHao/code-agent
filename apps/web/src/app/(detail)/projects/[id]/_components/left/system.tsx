@@ -8,6 +8,7 @@ import {
 
 import type { TokenUsage } from "@/api/generated/model/tokenUsage"
 
+import { PlanCard, type PlanPartData } from "./plan-card"
 import { Reasoning } from "./reasoning"
 import { TokenFooter } from "./token-footer"
 import { ToolCall } from "./tool-call"
@@ -54,6 +55,13 @@ export const System = ({
   const token = pickToken(message.additional_kwargs?.token)
   const rawDuration = message.additional_kwargs?.duration
   const duration = typeof rawDuration === "number" ? rawDuration : null
+  const rawPlans = message.additional_kwargs?.plans
+  const plans = Array.isArray(rawPlans)
+    ? rawPlans.filter(
+        (item): item is PlanPartData =>
+          isRecord(item) && typeof item.id === "string"
+      )
+    : []
 
   return (
     <div className="mt-4">
@@ -73,6 +81,9 @@ export const System = ({
         </ul>
       ) : null}
       {message.text ? <Markdown text={message.text} /> : null}
+      {plans.map((plan) => (
+        <PlanCard key={plan.id} sessionId={sessionId} plan={plan} />
+      ))}
       {token ? <TokenFooter token={token} duration={duration} /> : null}
     </div>
   )

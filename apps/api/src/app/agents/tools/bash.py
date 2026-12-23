@@ -37,8 +37,8 @@ DESCRIPTION = """在沙箱的 /workspace 目录下执行 bash 命令。
 # 模型就会反复试然后卡在拒因里。
 READ_ONLY_DESCRIPTION = """在沙箱的 /workspace 目录下执行**只读** bash 命令，用于查看项目。
 
-允许：ls / cat / head / tail / nl / wc / file / stat / tree / du / pwd /
-diff / sort / uniq / cut / tr / jq / xxd / od / strings / which / date，
+允许：ls / cat / echo / pwd / head / tail / grep / find / wc / which /
+diff / stat / du / cd，
 以及 git 的查询子命令（status / log / diff / show / blame / grep 等）。
 可以用管道 `|` 和 `&&` 串联这些命令。
 

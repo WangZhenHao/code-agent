@@ -27,16 +27,20 @@ class AllowTestCase(unittest.TestCase):
             "head -n 20 src/app/main.py",
             "tail -f /dev/null",  # 参数看着像写，但命令本身只读
             "wc -l src/app/*.py",
-            "tree -L 2",
+            "grep -rn foo src",
+            "find . -name '*.py'",
             "pwd",
-            "date",
-            "jq '.a' package.json",
+            "echo hi",
+            "which git",
+            "stat README.md",
+            "du -sh src",
+            "cd src",
         ):
             self.assertTrue(ok(cmd), cmd)
 
     def test_pipes_and_logical_chains_are_allowed(self):
         # 管道和 && / || 是分段用的，不是写入口——plan 模式明确允许。
-        self.assertTrue(ok("cat package.json | jq .name"))
+        self.assertTrue(ok("cat package.json | grep name"))
         self.assertTrue(ok("ls && pwd"))
         self.assertTrue(ok("ls || pwd"))
 
@@ -111,10 +115,6 @@ class RejectTestCase(unittest.TestCase):
         ):
             self.assertRejected(cmd)
 
-    def test_denied_command_gets_write_operation_hint(self):
-        # 黑名单只用来把报错说清楚（"这是写操作"而不是"不在白名单里"）。
-        self.assertRejected("rm x", contains="写操作")
-
     def test_unknown_command_reports_not_whitelisted(self):
         self.assertRejected("foobar --x", contains="白名单")
 
@@ -135,7 +135,6 @@ class RejectTestCase(unittest.TestCase):
 
     def test_guarded_flags_rejected_anywhere(self):
         # `sed -i` 会原地改文件；参数可能在任意一段，所以整条命令都扫。
-        self.assertRejected("sed -i s/a/b/ f.txt", contains="参数")
         for cmd in ("find . -delete", "perl --in-place x.pl", "find . -exec rm {} \\;"):
             self.assertRejected(cmd)
 
