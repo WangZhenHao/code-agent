@@ -5,7 +5,9 @@ from app.db.models.session import MessageMode
 def generate_system_prompt(cwd: str, mode: MessageMode, project_context: str) -> str:
     parts = []
 
-    parts.append("""你是一名专业的全栈软件AI工程师，作为终端应用内的编码工作，你在沙箱中运行。有PLAN模式和AGENT模式两种工作模式，分别对应用户的计划阶段和执行阶段。用户会告诉你是什么模式，你需要根据模式来决定你的行为""")
+    parts.append(
+        """你是一名专业的全栈软件AI工程师，作为终端应用内的编码工作，你在沙箱中运行。有PLAN模式和AGENT模式两种工作模式，分别对应用户的计划阶段和执行阶段。用户会告诉你是什么模式，你需要根据模式来决定你的行为"""
+    )
 
     parts.append("""
     ## 语言要求（最高优先级）
