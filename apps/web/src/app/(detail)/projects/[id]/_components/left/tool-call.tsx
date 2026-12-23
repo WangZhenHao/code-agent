@@ -288,6 +288,7 @@ const TOOL_META: Record<
     label: "启动服务",
     icon: PlayIcon,
     target: () => "",
+    hidden: true
   },
   ask_user: {
     label: "向用户提问",
