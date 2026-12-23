@@ -5,9 +5,11 @@ import { useState } from "react"
 import { isAxiosError } from "axios"
 import {
   ChevronRight,
+  ClipboardListIcon,
   FileIcon,
   FilePenIcon,
   FileSearchIcon,
+  MessageCircleQuestionIcon,
   PackageIcon,
   PlayIcon,
   SparklesIcon,
@@ -87,6 +89,9 @@ export const ToolCall = ({
   const status = result?.status
   // 流里的长字段被后端脱敏，接口的 input 才是完整参数。
   const fullArgs = mergeArgs(args, result?.input)
+
+  // 这类工具由专属卡片展示（问题卡片 / 计划卡片），不再重复渲染工具调用行。
+  if (meta?.hidden) return null
 
   return (
     <Collapsible
@@ -234,6 +239,8 @@ const TOOL_META: Record<
     label: string
     icon: typeof FileIcon
     target: (args: Record<string, unknown>) => string
+    /** 由专属卡片展示，不在消息流里渲染工具调用行 */
+    hidden?: boolean
   }
 > = {
   read_file: {
@@ -281,5 +288,17 @@ const TOOL_META: Record<
     label: "启动服务",
     icon: PlayIcon,
     target: () => "",
+  },
+  ask_user: {
+    label: "向用户提问",
+    icon: MessageCircleQuestionIcon,
+    target: () => "",
+    hidden: true,
+  },
+  write_plan: {
+    label: "写入计划",
+    icon: ClipboardListIcon,
+    target: (a) => asString(a.title),
+    hidden: true,
   },
 }
