@@ -52,12 +52,18 @@ async def code_agent(state: State, config: RunnableConfig):
     # before_model，摘要永远先执行——所以摘要的 trigger 必须远高于编辑的 trigger，
     # 否则摘要会把整段历史直接压掉，编辑根本没机会跑（曾配 30000，就是这个错）。
     #
-    # 清掉的是**旧**工具输出（保留最近 3 条）：完整内容在 tool_calls 表里，前端按
-    # tool_call_id 查，落库也只存 id（见 message_persistence._part_for_storage），
-    # 清空不影响任何展示。AI tool_call 与 ToolMessage 的配对不动，避免 provider
-    # 报孤立 tool_call 的 400。
+    # 清掉的是**旧**工具输出，完整内容在 tool_calls 表里，前端按 tool_call_id 查，
+    # 落库也只存 id（见 message_persistence._part_for_storage），清空不影响展示。
+    # 只回收至少 8000 token，并保留最近 8 个工具结果，避免过早丢掉模型仍可能需要的
+    # 局部上下文。AI tool_call 与 ToolMessage 的配对不动，避免 provider 报孤立调用。
     context_editing = ContextEditingMiddleware(
-        edits=[ClearToolUsesEdit(trigger=12_000, keep=3)],
+        edits=[
+            ClearToolUsesEdit(
+                trigger=32_000,
+                clear_at_least=8_000,
+                keep=8,
+            )
+        ],
     )
 
     summarization = TrackingSummarization(
