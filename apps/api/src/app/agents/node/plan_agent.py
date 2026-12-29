@@ -52,7 +52,13 @@ async def plan_agent(state: State, config: RunnableConfig):
     )
 
     context_editing = ContextEditingMiddleware(
-        edits=[ClearToolUsesEdit(trigger=12_000, keep=3)],
+        edits=[
+            ClearToolUsesEdit(
+                trigger=32_000,
+                clear_at_least=8_000,
+                keep=8,
+            )
+        ],
     )
     summarization = TrackingSummarization(
         model=model,
